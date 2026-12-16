@@ -28,6 +28,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backspace
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.Headset
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.CallMerge
@@ -379,6 +384,60 @@ private fun OutgoingCallDialingCard() {
     }
 }
 
+/**
+ * Audio output button for calls. Shows the current output and opens a list of every output the phone
+ * offers right now (phone earpiece, speaker, wired headset, Bluetooth device).
+ */
+@Composable
+private fun AudioRouteButton() {
+    val route by TelecomCallManager.currentAudioRoute.collectAsState()
+    val supported by TelecomCallManager.supportedRouteMask.collectAsState()
+    var showPicker by remember { mutableStateOf(false) }
+
+    val options = listOf(
+        Triple(android.telecom.CallAudioState.ROUTE_BLUETOOTH, "Bluetooth", Icons.Default.Bluetooth),
+        Triple(android.telecom.CallAudioState.ROUTE_WIRED_HEADSET, "Wired headset", Icons.Default.Headset),
+        Triple(android.telecom.CallAudioState.ROUTE_EARPIECE, "Phone", Icons.Default.PhoneInTalk),
+        Triple(android.telecom.CallAudioState.ROUTE_SPEAKER, "Speaker", Icons.Default.VolumeUp),
+    ).filter { (mask, _, _) -> (supported and mask) != 0 }
+
+    val current = options.firstOrNull { (mask, _, _) -> (route and mask) != 0 }
+    val onSpeakerOnly = (supported and (android.telecom.CallAudioState.ROUTE_BLUETOOTH or android.telecom.CallAudioState.ROUTE_WIRED_HEADSET)) == 0
+
+    GlassmorphicCircleButton(
+        icon = current?.third ?: Icons.Default.VolumeUp,
+        label = current?.second ?: "Audio",
+        isSelected = route != android.telecom.CallAudioState.ROUTE_EARPIECE,
+        onClick = {
+            if (onSpeakerOnly) TelecomCallManager.toggleSpeaker() else showPicker = true
+        }
+    )
+
+    if (showPicker) {
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            title = { Text("Audio output") },
+            text = {
+                Column {
+                    options.forEach { (mask, name, icon) ->
+                        TextButton(
+                            onClick = {
+                                TelecomCallManager.setAudioRoute(mask)
+                                showPicker = false
+                            }
+                        ) {
+                            Icon(icon, contentDescription = null)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(if ((route and mask) != 0) "$name  ✓" else name)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPicker = false }) { Text("Close") } }
+        )
+    }
+}
+
 @Composable
 private fun OutgoingCallControls(
     isMuted: Boolean,
@@ -411,12 +470,7 @@ private fun OutgoingCallControls(
                 onClick = onToggleKeypad
             )
 
-            GlassmorphicCircleButton(
-                icon = if (isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
-                label = if (isSpeakerOn) "Speaker ON" else "Speaker",
-                isSelected = isSpeakerOn,
-                onClick = onToggleSpeaker
-            )
+            AudioRouteButton()
         }
 
         Spacer(modifier = Modifier.height(28.dp))
@@ -790,12 +844,7 @@ private fun ActiveCallControls(
                 onClick = onToggleKeypad
             )
 
-            GlassmorphicCircleButton(
-                icon = if (isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
-                label = if (isSpeakerOn) "Speaker ON" else "Speaker",
-                isSelected = isSpeakerOn,
-                onClick = onToggleSpeaker
-            )
+            AudioRouteButton()
         }
 
         Spacer(modifier = Modifier.height(16.dp))

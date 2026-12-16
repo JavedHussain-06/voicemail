@@ -251,22 +251,30 @@ class VoicemailUserService : IVoicemailAudioService.Stub {
     private fun executePhaseAGreetingInjection(greetingWavFd: AssetFileDescriptor?) {
         val am = audioManager ?: return
         val stagedTmpFile = File("/data/local/tmp/voicemail_greeting.wav")
-        greetingWavFd?.let { fd ->
+
+        // Read the greeting ONCE. Duplicated file descriptors share one read position, so reading the
+        // same descriptor a second time returned 0 bytes and the code fell back to 1 second of silence.
+        val greetingBytes: ByteArray = runCatching {
+            val fd = greetingWavFd ?: return@runCatching ByteArray(0)
+            val pfd = fd.parcelFileDescriptor
+            val stream = if (pfd != null) ParcelFileDescriptor.AutoCloseInputStream(pfd.dup()) else fd.createInputStream()
+            stream.use { it.readBytes() }
+        }.getOrDefault(ByteArray(0))
+        Log.i(TAG, "Greeting loaded: ${greetingBytes.size} bytes")
+
+        if (greetingBytes.size > 44) {
             runCatching {
-                val pfd = fd.parcelFileDescriptor
-                val inStream = if (pfd != null) ParcelFileDescriptor.AutoCloseInputStream(pfd.dup()) else fd.createInputStream()
-                FileOutputStream(stagedTmpFile).use { fos ->
-                    inStream.copyTo(fos)
-                    fos.flush()
-                }
+                FileOutputStream(stagedTmpFile).use { it.write(greetingBytes) }
                 stagedTmpFile.setReadable(true, false)
             }
         }
 
-        val targetSampleRate = if (stagedTmpFile.exists() && stagedTmpFile.length() >= 44) {
-            readWavFileSampleRate(stagedTmpFile)
+        val targetSampleRate = if (greetingBytes.size >= 44) {
+            val sr = (greetingBytes[24].toInt() and 0xFF) or ((greetingBytes[25].toInt() and 0xFF) shl 8) or
+                ((greetingBytes[26].toInt() and 0xFF) shl 16) or ((greetingBytes[27].toInt() and 0xFF) shl 24)
+            if (sr in 8000..48000) sr else 16000
         } else {
-            readWavSampleRate(greetingWavFd)
+            16000
         }
 
         runCatching {
@@ -338,18 +346,24 @@ class VoicemailUserService : IVoicemailAudioService.Stub {
 
         for (t in activeTracks) { t.setVolume(1.0f); t.play() }
 
-        val pcmPayload: ByteArray = try {
-            val rawBytes = if (greetingWavFd != null) {
-                val pfd = greetingWavFd.parcelFileDescriptor
-                val stream = if (pfd != null) ParcelFileDescriptor.AutoCloseInputStream(pfd.dup()) else greetingWavFd.createInputStream()
-                stream.use { it.readBytes() }
-            } else if (stagedTmpFile.exists() && stagedTmpFile.length() > 44) {
-                stagedTmpFile.readBytes()
-            } else ByteArray(0)
-            if (rawBytes.size > 44) rawBytes.copyOfRange(44, rawBytes.size) else ByteArray(targetSampleRate * 2)
-        } catch (t: Throwable) {
+        val pcmPayload: ByteArray = if (greetingBytes.size > 44) {
+            // Find the "data" chunk instead of assuming a fixed 44-byte header.
+            var dataStart = 44
+            var p = 12
+            while (p + 8 <= greetingBytes.size) {
+                val id = String(greetingBytes, p, 4, Charsets.US_ASCII)
+                val size = (greetingBytes[p + 4].toInt() and 0xFF) or ((greetingBytes[p + 5].toInt() and 0xFF) shl 8) or
+                    ((greetingBytes[p + 6].toInt() and 0xFF) shl 16) or ((greetingBytes[p + 7].toInt() and 0xFF) shl 24)
+                if (id == "data") { dataStart = p + 8; break }
+                if (size < 0) break
+                p += 8 + size + (size and 1)
+            }
+            greetingBytes.copyOfRange(dataStart.coerceAtMost(greetingBytes.size), greetingBytes.size)
+        } else {
+            Log.w(TAG, "Greeting file empty; playing 1s of silence")
             ByteArray(targetSampleRate * 2)
         }
+        Log.i(TAG, "Greeting payload: ${pcmPayload.size} bytes @ ${targetSampleRate}Hz (~${pcmPayload.size / 2 * 1000L / targetSampleRate} ms)")
 
         val boostedPayload = ByteArray(pcmPayload.size)
         for (i in 0 until pcmPayload.size - 1 step 2) {

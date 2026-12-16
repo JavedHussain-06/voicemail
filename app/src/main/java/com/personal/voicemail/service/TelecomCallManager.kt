@@ -73,6 +73,10 @@ object TelecomCallManager {
     private val _currentAudioRoute = MutableStateFlow(CallAudioState.ROUTE_EARPIECE)
     val currentAudioRoute: StateFlow<Int> = _currentAudioRoute.asStateFlow()
 
+    /** Bitmask of outputs the phone currently offers (earpiece, speaker, wired headset, Bluetooth). */
+    private val _supportedRouteMask = MutableStateFlow(CallAudioState.ROUTE_EARPIECE or CallAudioState.ROUTE_SPEAKER)
+    val supportedRouteMask: StateFlow<Int> = _supportedRouteMask.asStateFlow()
+
     private val _canConference = MutableStateFlow(false)
     val canConference: StateFlow<Boolean> = _canConference.asStateFlow()
 
@@ -132,6 +136,7 @@ object TelecomCallManager {
         if (audioState != null) {
             _isMicrophoneMuted.value = audioState.isMuted
             _currentAudioRoute.value = audioState.route
+            _supportedRouteMask.value = audioState.supportedRouteMask
             _isSpeakerOn.value = (audioState.route and CallAudioState.ROUTE_SPEAKER) != 0
         }
     }

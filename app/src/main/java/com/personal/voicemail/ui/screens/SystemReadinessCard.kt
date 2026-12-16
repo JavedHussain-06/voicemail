@@ -286,11 +286,13 @@ fun SystemReadinessCardContent(
         onRefreshStatus()
     }
 
-    val totalItems = 4
+    val totalItems = 5
+    val isAudioEngineReady = isDigitalPrivilegeGranted || isShizukuReady
     val completedCount = (if (isDefaultDialer) 1 else 0) +
             (if (isBatteryExempt) 1 else 0) +
             (if (isRuntimePermsGranted) 1 else 0) +
-            (if (isAccessibilityEnabled) 1 else 0)
+            (if (isAccessibilityEnabled) 1 else 0) +
+            (if (isAudioEngineReady) 1 else 0)
 
     val isAllReady = completedCount == totalItems
 
@@ -443,7 +445,7 @@ fun SystemReadinessCardContent(
                     ReadinessItem(
                         title = item5Title,
                         subtitle = item5Subtitle,
-                        isComplete = isDigitalPrivilegeGranted,
+                        isComplete = isAudioEngineReady,
                         icon = Icons.Default.PhoneInTalk,
                         buttonText = item5ButtonText,
                         onAction = {
