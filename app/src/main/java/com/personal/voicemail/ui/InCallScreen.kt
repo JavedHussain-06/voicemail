@@ -105,6 +105,20 @@ fun InCallScreen(
     val isScreeningSpeakerOn by TelecomCallManager.isScreeningSpeakerOn.collectAsState()
     val canConference by TelecomCallManager.canConference.collectAsState()
     val hasMultipleCalls by TelecomCallManager.hasMultipleCalls.collectAsState()
+    val endReason by TelecomCallManager.endReason.collectAsState()
+    val isConnecting by TelecomCallManager.isConnecting.collectAsState()
+
+    // Mute notice: stays visible while muted, and "Microphone on" flashes for 2 seconds after unmuting.
+    var showUnmutedNotice by remember { mutableStateOf(false) }
+    var previousMuted by remember { mutableStateOf(isMuted) }
+    LaunchedEffect(isMuted) {
+        if (previousMuted && !isMuted) {
+            showUnmutedNotice = true
+            delay(2000L)
+            showUnmutedNotice = false
+        }
+        previousMuted = isMuted
+    }
 
     val liveTranscript by transcriber.liveTranscript.collectAsState()
     val audioRms by transcriber.audioRmsLevel.collectAsState()
@@ -115,7 +129,7 @@ fun InCallScreen(
     // If call disconnected, show "Call Ended" briefly before auto-dismiss
     LaunchedEffect(screeningState) {
         if (screeningState == CallScreeningState.DISCONNECTED) {
-            delay(1200L)
+            delay(if (endReason != null) 3500L else 1200L)
             onDismiss()
         }
     }
@@ -177,8 +191,29 @@ fun InCallScreen(
                     state = screeningState,
                     durationSeconds = callDuration,
                     rmsLevel = audioRms,
-                    isHold = isHold
+                    isHold = isHold,
+                    isConnecting = isConnecting
                 )
+
+                val inCallState = screeningState == CallScreeningState.ACTIVE_CALL ||
+                    screeningState == CallScreeningState.OUTGOING_DIALING
+                val notice: Pair<String, Color>? = when {
+                    screeningState == CallScreeningState.DISCONNECTED && endReason != null ->
+                        endReason!! to Color(0xFFFF6B6B)
+                    inCallState && isMuted -> "Microphone muted - the other person can't hear you" to Color(0xFFFF9500)
+                    inCallState && showUnmutedNotice -> "Microphone on - the other person can hear you" to Color(0xFF34C759)
+                    else -> null
+                }
+                if (notice != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = notice.first,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = notice.second,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
 
             // Center Graphic / Transcript View
@@ -306,7 +341,8 @@ private fun StatusPill(
     state: CallScreeningState,
     durationSeconds: Int,
     rmsLevel: Float,
-    isHold: Boolean = false
+    isHold: Boolean = false,
+    isConnecting: Boolean = false
 ) {
     val pillBg = when (state) {
         CallScreeningState.SCREENING_ANSWERING -> Color(0x33FF9500)
@@ -319,7 +355,7 @@ private fun StatusPill(
 
     val pillText = when (state) {
         CallScreeningState.INCOMING_RINGING -> "Incoming Call…"
-        CallScreeningState.OUTGOING_DIALING -> "Calling…"
+        CallScreeningState.OUTGOING_DIALING -> if (isConnecting) "Connecting…" else "Calling…"
         CallScreeningState.SCREENING_ANSWERING -> "Answering for Voicemail…"
         CallScreeningState.SCREENING_GREETING -> "Greeting Caller…"
         CallScreeningState.SCREENING_LIVE_VOICEMAIL -> "Live Voicemail"

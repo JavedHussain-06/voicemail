@@ -2,6 +2,7 @@ package com.personal.voicemail.service
 
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.telecom.DisconnectCause
 import android.telecom.VideoProfile
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +78,55 @@ object TelecomCallManager {
     private val _supportedRouteMask = MutableStateFlow(CallAudioState.ROUTE_EARPIECE or CallAudioState.ROUTE_SPEAKER)
     val supportedRouteMask: StateFlow<Int> = _supportedRouteMask.asStateFlow()
 
+    /** Why the last call ended (null when the user simply hung up). Shown on the "Call Ended" screen. */
+    private val _endReason = MutableStateFlow<String?>(null)
+    val endReason: StateFlow<String?> = _endReason.asStateFlow()
+
+    /** True while an outgoing call is still being set up, before the network starts dialing. */
+    private val _isConnecting = MutableStateFlow(false)
+    val isConnecting: StateFlow<Boolean> = _isConnecting.asStateFlow()
+
+    @Volatile var userEndedCall = false
+    @Volatile var callWasConnected = false
+
+    fun setConnecting(value: Boolean) { _isConnecting.value = value }
+
+    fun markCallConnected() { callWasConnected = true }
+
+    /** Turns Android's disconnect cause into a plain message. Returns null for a normal hang-up by the user. */
+    fun setEndReasonFrom(cause: DisconnectCause?, airplaneMode: Boolean) {
+        if (cause == null) return
+        val reason = (cause.reason ?: "").uppercase()
+        val label = cause.label?.toString()?.takeIf { it.isNotBlank() }
+        Log.i(TAG, "Disconnect cause: code=${cause.code}, reason=${cause.reason}, label=$label, wasConnected=$callWasConnected, userEnded=$userEndedCall")
+        val networkHint = listOf("NETWORK", "SIGNAL", "SERVICE", "RADIO", "LOST", "DROP", "TIMEOUT", "IMS", "UNREACH", "OUT_OF")
+            .any { reason.contains(it) }
+        val message: String? = when (cause.code) {
+            DisconnectCause.LOCAL -> if (userEndedCall) null else if (callWasConnected) "Call ended" else null
+            DisconnectCause.REMOTE ->
+                if (callWasConnected) {
+                    if (networkHint) "Call dropped - network problem" else "Call ended by the other person"
+                } else "The other person declined or ended the call"
+            DisconnectCause.MISSED -> "No answer"
+            DisconnectCause.REJECTED -> "Call declined"
+            DisconnectCause.BUSY -> "Number is busy"
+            DisconnectCause.RESTRICTED -> "Call not allowed (restricted number or service)"
+            DisconnectCause.CANCELED -> if (userEndedCall) null else "Call cancelled"
+            DisconnectCause.ANSWERED_ELSEWHERE -> "Answered on another device"
+            DisconnectCause.CALL_PULLED -> "Call moved to another device"
+            DisconnectCause.ERROR, DisconnectCause.OTHER, DisconnectCause.UNKNOWN ->
+                when {
+                    airplaneMode -> "Call failed - airplane mode is on"
+                    callWasConnected -> "Call dropped - network problem" + (label?.let { " ($it)" } ?: "")
+                    networkHint -> "Call failed - no network signal"
+                    userEndedCall -> null
+                    else -> "Call failed" + (label?.let { " - $it" } ?: "")
+                }
+            else -> null
+        }
+        _endReason.value = message
+    }
+
     private val _canConference = MutableStateFlow(false)
     val canConference: StateFlow<Boolean> = _canConference.asStateFlow()
 
@@ -91,6 +141,12 @@ object TelecomCallManager {
         simSlot: Int,
         state: CallScreeningState
     ) {
+        if (call !== currentCall) {
+            userEndedCall = false
+            callWasConnected = false
+            _endReason.value = null
+        }
+        _isConnecting.value = call?.state == Call.STATE_CONNECTING
         currentCall = call
         _callerName.value = name
         _phoneNumber.value = number
@@ -154,6 +210,13 @@ object TelecomCallManager {
     }
 
     fun answerCallNormally() {
+        // If Live Voicemail is already handling the call, answering means "take over": stop the
+        // recording and transcription and give the user the live call.
+        val service = currentInCallService
+        if (service != null && service.isScreeningInProgress()) {
+            service.takeOverVoicemailCall()
+            return
+        }
         currentCall?.answer(VideoProfile.STATE_AUDIO_ONLY)
         setScreeningState(CallScreeningState.ACTIVE_CALL)
     }
@@ -168,6 +231,7 @@ object TelecomCallManager {
 
     fun endCall() {
         Log.i(TAG, "User requested end call.")
+        userEndedCall = true
         val call = currentCall ?: return
         try {
             if (call.state == Call.STATE_RINGING) {

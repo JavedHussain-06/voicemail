@@ -87,6 +87,10 @@ class VoicemailInCallService : InCallService() {
     private val hasSavedCurrentSession = AtomicBoolean(false)
     private val chunksReceivedCount = AtomicInteger(0)
 
+    /** Smoothed gain for the caller's audio. Starts at 2x and adapts so speech never hard-clips. */
+    @Volatile
+    private var downlinkGain = 2.0f
+
     @Volatile
     private var isVoicemailScreeningActive = false
     private var greetingTimeoutJob: Job? = null
@@ -108,6 +112,7 @@ class VoicemailInCallService : InCallService() {
                     updateInCallNotification()
                 }
                 Call.STATE_DIALING, Call.STATE_CONNECTING -> {
+                    TelecomCallManager.setConnecting(state == Call.STATE_CONNECTING)
                     TelecomCallManager.setScreeningState(TelecomCallManager.CallScreeningState.OUTGOING_DIALING)
                     updateInCallNotification()
                 }
@@ -115,6 +120,8 @@ class VoicemailInCallService : InCallService() {
                     TelecomCallManager.setIsOnHold(true)
                 }
                 Call.STATE_ACTIVE -> {
+                    TelecomCallManager.setConnecting(false)
+                    TelecomCallManager.markCallConnected()
                     cancelAutoAnswerTimer()
                     TelecomCallManager.setIsOnHold(false)
                     if (!isScreeningSessionRunning.get() && !isVoicemailScreeningActive) {
@@ -124,6 +131,10 @@ class VoicemailInCallService : InCallService() {
                     }
                 }
                 Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING -> {
+                    if (state == Call.STATE_DISCONNECTED && call != null && !isScreeningSessionRunning.get()) {
+                        val airplane = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+                        TelecomCallManager.setEndReasonFrom(call.details?.disconnectCause, airplane)
+                    }
                     if (call != null) {
                         allCalls.remove(call)
                         TelecomCallManager.updateCallsList(allCalls)
@@ -149,10 +160,22 @@ class VoicemailInCallService : InCallService() {
                 val shortArray = ShortArray(shortCount)
                 ByteBuffer.wrap(pcm16kHzBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shortArray)
 
-                // Boost quiet cellular downlink signal without clipping
+                // Boost quiet cellular downlink with an adaptive gain. A fixed 3x gain hard-clipped loud speech,
+                // and clipped audio is what made the transcript wrong.
+                var rawPeak = 0
+                for (s in shortArray) {
+                    val a = kotlin.math.abs(s.toInt())
+                    if (a > rawPeak) rawPeak = a
+                }
+                if (rawPeak > 300) {
+                    val desired = (16000f / rawPeak).coerceIn(1.0f, 6.0f)
+                    // Attack instantly when loud, release slowly when quiet.
+                    downlinkGain = if (desired < downlinkGain) desired else downlinkGain + (desired - downlinkGain) * 0.1f
+                }
+                val gain = downlinkGain
                 var peak = 0
                 for (i in shortArray.indices) {
-                    val boosted = (shortArray[i].toInt() * 3).coerceIn(-32768, 32767)
+                    val boosted = (shortArray[i] * gain).toInt().coerceIn(-32768, 32767)
                     val absVal = kotlin.math.abs(boosted)
                     if (absVal > peak) peak = absVal
                     shortArray[i] = boosted.toShort()
@@ -221,6 +244,12 @@ class VoicemailInCallService : InCallService() {
             allCalls.add(call)
         }
         TelecomCallManager.updateCallsList(allCalls)
+
+        // A transcription session must never outlive its call, even if the call flags were reset.
+        if (transcriber.isScreeningActive.value) {
+            Log.w(TAG, "Stopping an orphaned transcription session before handling a new call")
+            appScope.launch(NonCancellable) { transcriber.stopSession(isPickedUp = false, saveToRepository = true) }
+        }
 
         hasSavedCurrentSession.set(false)
         isScreeningSessionRunning.set(false)
@@ -470,6 +499,7 @@ class VoicemailInCallService : InCallService() {
         isVoicemailScreeningActive = true
         isGreetingFinished.set(false)
         chunksReceivedCount.set(0)
+        downlinkGain = 2.0f
 
         TelecomCallManager.setScreeningState(TelecomCallManager.CallScreeningState.SCREENING_GREETING)
         updateInCallNotification()
@@ -589,6 +619,9 @@ class VoicemailInCallService : InCallService() {
     /**
      * Handles user tapping "Pick Up" to take over the call and talk to the caller live.
      */
+    /** True while Live Voicemail is answering/recording this call (greeting, recording, transcription). */
+    fun isScreeningInProgress(): Boolean = isVoicemailScreeningActive || isScreeningSessionRunning.get()
+
     fun takeOverVoicemailCall() {
         Log.i(TAG, "Taking over Live Voicemail session: stopping screening and unmuting user microphone.")
         isVoicemailScreeningActive = false
@@ -690,8 +723,8 @@ class VoicemailInCallService : InCallService() {
 
         appScope.launch(NonCancellable) {
             try {
-                if (wasScreening) {
-                    if (!isPickedUp) {
+                if (wasScreening || transcriber.isScreeningActive.value) {
+                    if (!isPickedUp && wasScreening) {
                         markCallAsMissedInCallLog(targetNumber, callCreationTime)
                     }
                     val voicemail = transcriber.stopSession(isPickedUp = isPickedUp, saveToRepository = true)

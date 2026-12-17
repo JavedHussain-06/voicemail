@@ -84,6 +84,7 @@ fun RecentsTab(
 
     var callLogs by remember { mutableStateOf<List<CallLogEntry>>(emptyList()) }
     var filterMissedOnly by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
 
     fun refreshLogs() {
         coroutineScope.launch {
@@ -123,11 +124,11 @@ fun RecentsTab(
         }
     }
 
-    val filteredList = if (filterMissedOnly) {
+    val filteredList = (if (filterMissedOnly) {
         callLogs.filter { it.type == CallLog.Calls.MISSED_TYPE || it.type == CallLog.Calls.REJECTED_TYPE }
     } else {
         callLogs
-    }
+    }).filter { matchesSearch(searchQuery, it.name, it.number) }
 
     Column(
         modifier = modifier
@@ -192,6 +193,13 @@ fun RecentsTab(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
         )
 
+        SearchField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = "Search name or number",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+        )
+
         if (filteredList.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -216,7 +224,7 @@ fun RecentsTab(
                     }
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = if (filterMissedOnly) "No Missed Calls" else "No Recents",
+                        text = if (searchQuery.isNotBlank()) "No Results" else if (filterMissedOnly) "No Missed Calls" else "No Recents",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary

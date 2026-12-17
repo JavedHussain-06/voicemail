@@ -7,9 +7,11 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,7 +26,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
@@ -64,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.personal.voicemail.ui.screens.CustomGreetingDialog
+import com.personal.voicemail.ui.screens.ContactsTab
 import com.personal.voicemail.ui.screens.DialpadTab
 import com.personal.voicemail.ui.screens.RecentsTab
 import com.personal.voicemail.ui.screens.SystemReadinessBanner
@@ -77,9 +83,10 @@ import com.personal.voicemail.ui.theme.TextPrimary
 import com.personal.voicemail.util.SetupPreferences
 
 enum class MainTab(val title: String, val icon: ImageVector) {
-    VOICEMAIL("Voicemail", Icons.Default.Voicemail),
-    RECENTS("Recents", Icons.Default.History),
-    DIALPAD("Keypad", Icons.Default.Dialpad)
+    RECENTS("Recents", Icons.Default.AccessTime),
+    DIALPAD("Keypad", Icons.Default.Dialpad),
+    CONTACTS("Contacts", Icons.Default.AccountCircle),
+    VOICEMAIL("Voicemail", Icons.Default.Voicemail)
 }
 
 class MainActivity : ComponentActivity() {
@@ -285,54 +292,57 @@ fun MainAppScreen(
             }
         },
         bottomBar = {
-            Box(
+            // iPhone-style tab bar: translucent dark bar, hairline top border, icon above a small label,
+            // system blue for the selected tab and gray for the rest, no pill indicator.
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xF0121214))
-                    .border(
-                        width = 0.5.dp,
-                        color = Color(0x33545458),
-                        shape = RectangleShape
-                    )
-                    .navigationBarsPadding()
+                    .background(Color(0xF2161618))
             ) {
-                NavigationBar(
-                    containerColor = Color.Transparent,
-                    tonalElevation = 0.dp,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
+                        .height(0.5.dp)
+                        .background(Color(0xFF38383A))
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .height(57.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     tabs.forEachIndexed { index, tab ->
                         val isSelected = selectedTabIndex == index
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = { onTabSelected(index) },
-                            icon = {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.title,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = tab.title,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (isSelected) AccentBlue else Color(0xFF8E8E93)
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = AccentBlue,
-                                selectedTextColor = AccentBlue,
-                                unselectedIconColor = Color(0xFF8E8E93),
-                                unselectedTextColor = Color(0xFF8E8E93),
-                                indicatorColor = Color.Transparent
+                        val tint = if (isSelected) Color(0xFF0A84FF) else Color(0xFF8E8E93)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onTabSelected(index) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.title,
+                                tint = tint,
+                                modifier = Modifier.size(26.dp)
                             )
-                        )
+                            Text(
+                                text = tab.title,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tint,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
+                Spacer(modifier = Modifier.navigationBarsPadding())
             }
         },
         containerColor = DarkBackground
@@ -359,6 +369,9 @@ fun MainAppScreen(
                     }
                     MainTab.RECENTS.ordinal -> {
                         RecentsTab(onCallNumber = onCallFromRecents)
+                    }
+                    MainTab.CONTACTS.ordinal -> {
+                        ContactsTab(onCallNumber = onCallFromRecents)
                     }
                     MainTab.DIALPAD.ordinal -> {
                         DialpadTab(initialNumber = dialNumber)

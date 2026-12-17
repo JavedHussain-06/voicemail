@@ -57,6 +57,9 @@ class LiveVoicemailTranscriber(
         private const val MODEL_DIR = "model"
         private const val RECORDINGS_DIR = "recordings"
 
+        /** A voicemail session can never legitimately run longer than this; a watchdog stops runaway sessions. */
+        private const val MAX_SESSION_MS = 5 * 60 * 1000L
+
         @Volatile
         private var INSTANCE: LiveVoicemailTranscriber? = null
 
@@ -104,6 +107,9 @@ class LiveVoicemailTranscriber(
 
     private val accumulatedSentences = StringBuilder()
     private val isStopping = AtomicBoolean(false)
+
+    @Volatile
+    private var sessionCounter = 0L
 
     init {
         initializeRecognizer()
@@ -189,7 +195,8 @@ class LiveVoicemailTranscriber(
                     val recognizerConfig = OnlineRecognizerConfig(
                         modelConfig = modelConfig,
                         endpointConfig = endpointConfig,
-                        decodingMethod = "greedy_search",
+                        decodingMethod = "modified_beam_search",
+                        maxActivePaths = 4,
                         enableEndpoint = true
                     )
 
@@ -221,6 +228,14 @@ class LiveVoicemailTranscriber(
         simDisplayName: String,
         simSlotIndex: Int
     ) {
+        // Never leave an earlier session's consumer, file or stream behind.
+        pcmChannel?.close()
+        consumerJob?.cancel()
+        runCatching { tempPcmOutputStream?.close() }
+        runCatching { activeStream?.release() }
+        activeStream = null
+
+        val mySession = ++sessionCounter
         currentCallerName = callerName
         currentPhoneNumber = phoneNumber
         currentSimDisplayName = simDisplayName
@@ -249,6 +264,15 @@ class LiveVoicemailTranscriber(
 
         consumerJob = transcriberScope.launch(processingDispatcher) {
             consumeAudioChunks(channel)
+        }
+
+        // Watchdog: stop a session that outlives any real voicemail (e.g. stale call state).
+        transcriberScope.launch {
+            kotlinx.coroutines.delay(MAX_SESSION_MS)
+            if (_isScreeningActive.value && sessionCounter == mySession) {
+                Log.w(TAG, "Transcription session exceeded ${MAX_SESSION_MS / 1000}s; stopping it")
+                stopSession(isPickedUp = false, saveToRepository = true)
+            }
         }
 
         Log.i(TAG, "Live Voicemail transcription session commenced for $phoneNumber (activeStreamCreated=${activeStream != null})")
@@ -350,7 +374,7 @@ class LiveVoicemailTranscriber(
      * Submits a chunk of 16kHz linear PCM samples received from the audio engine.
      */
     fun submitPcmChunk(pcm16kHzSamples: ShortArray) {
-        if (!isStopping.get()) {
+        if (!isStopping.get() && _isScreeningActive.value) {
             pcmChannel?.trySend(pcm16kHzSamples)
         }
     }
@@ -376,6 +400,9 @@ class LiveVoicemailTranscriber(
         try {
             activeStream?.let { s ->
                 recognizer?.let { r ->
+                    // Flush: pad with silence and signal end-of-input so the final words are decoded.
+                    s.acceptWaveform(FloatArray(SAMPLE_RATE_HZ / 2), SAMPLE_RATE_HZ)
+                    s.inputFinished()
                     while (r.isReady(s)) {
                         r.decode(s)
                     }
