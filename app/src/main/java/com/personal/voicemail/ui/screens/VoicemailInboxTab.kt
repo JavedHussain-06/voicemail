@@ -20,6 +20,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +35,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -505,11 +509,25 @@ fun CustomGreetingDialog(
     val fileSizeKb = (greetingFile.length() / 1024L)
     val durationSec = maxOf(1, (greetingFile.length() / (16000L * 2L)).toInt())
 
+    var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var previewingId by remember { mutableStateOf<String?>(null) }
+    val selectedVoiceId = remember(fileRefreshTrigger) { GreetingGenerator.getSelectedVoiceId(context) }
+
+    fun stopPreview() {
+        runCatching { previewPlayer?.stop() }
+        runCatching { previewPlayer?.release() }
+        previewPlayer = null
+        previewingId = null
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             activePlayer?.stop()
             activePlayer?.release()
             activePlayer = null
+            runCatching { previewPlayer?.stop() }
+            runCatching { previewPlayer?.release() }
+            previewPlayer = null
         }
     }
 
@@ -518,6 +536,7 @@ fun CustomGreetingDialog(
             activePlayer?.stop()
             activePlayer?.release()
             activePlayer = null
+            stopPreview()
             onDismiss()
         },
         title = {
@@ -539,7 +558,9 @@ fun CustomGreetingDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -547,6 +568,93 @@ fun CustomGreetingDialog(
                     fontSize = 13.sp,
                     color = TextSecondary
                 )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Greeting voice picker: tap a voice to use it, tap play to hear it first. Change it any time.
+                Text(
+                    text = "Greeting voice",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AccentBlue,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                GreetingGenerator.BUNDLED_VOICES.forEach { voice ->
+                    val isSelected = !isCustomActive && voice.id == (selectedVoiceId ?: GreetingGenerator.DEFAULT_VOICE_ID)
+                    val isPreviewing = previewingId == voice.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) Color(0x33007AFF) else GlassSurface)
+                            .clickable {
+                                stopPreview()
+                                activePlayer?.stop()
+                                activePlayer?.release()
+                                activePlayer = null
+                                isPlayingGreeting = false
+                                val ok = GreetingGenerator.installBundledVoice(context, voice.id)
+                                fileRefreshTrigger++
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (ok) "Greeting voice: ${voice.name}" else "Couldn't switch voice",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Selected" else "Not selected",
+                            tint = if (isSelected) AccentBlue else TextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = voice.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text(text = voice.detail, fontSize = 11.sp, color = TextSecondary)
+                        }
+                        IconButton(onClick = {
+                            val wasPlaying = isPreviewing
+                            stopPreview()
+                            if (!wasPlaying) {
+                                activePlayer?.stop()
+                                activePlayer?.release()
+                                activePlayer = null
+                                isPlayingGreeting = false
+                                runCatching {
+                                    val tmp = File(context.cacheDir, "voice_preview.wav")
+                                    context.assets.open(voice.assetName).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                                    val mp = MediaPlayer().apply {
+                                        setDataSource(tmp.absolutePath)
+                                        setOnCompletionListener { stopPreview() }
+                                        prepare()
+                                        start()
+                                    }
+                                    previewPlayer = mp
+                                    previewingId = voice.id
+                                }
+                            }
+                        }) {
+                            Icon(
+                                imageVector = if (isPreviewing) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                contentDescription = if (isPreviewing) "Stop preview" else "Preview voice",
+                                tint = if (isPreviewing) CallEndRed else AccentBlue
+                            )
+                        }
+                    }
+                }
+                if (isCustomActive) {
+                    Text(
+                        text = "A typed custom greeting is active. Picking a voice replaces it.",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -598,7 +706,128 @@ fun CustomGreetingDialog(
                     shape = RoundedCornerShape(12.dp)
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Natural voice (ElevenLabs): optional. The key stays on this phone and is only used when a button
+                // below is tapped; nothing is sent during calls.
+                var elevenKey by remember { mutableStateOf(GreetingGenerator.getElevenKey(context) ?: "") }
+                var elevenVoice by remember { mutableStateOf(GreetingGenerator.getElevenVoiceId(context)) }
+                Text(
+                    text = "Natural voice (ElevenLabs, optional)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AccentBlue
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = elevenKey,
+                    onValueChange = { elevenKey = it },
+                    label = { Text("ElevenLabs API key", fontSize = 12.sp) },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = GlassBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedContainerColor = GlassSurface,
+                        unfocusedContainerColor = GlassSurface
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = elevenVoice,
+                    onValueChange = { elevenVoice = it },
+                    label = { Text("Voice ID", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = GlassBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedContainerColor = GlassSurface,
+                        unfocusedContainerColor = GlassSurface
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Text(
+                    text = "The greeting text is sent to ElevenLabs once to create the audio. The key is stored only on this phone.",
+                    fontSize = 11.sp,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Button(
+                    onClick = {
+                        activePlayer?.stop()
+                        activePlayer?.release()
+                        activePlayer = null
+                        isPlayingGreeting = false
+                        GreetingGenerator.setElevenSettings(context, elevenKey, elevenVoice)
+                        isSynthesizing = true
+                        GreetingGenerator.generateVoiceGreetingTts(context = context, customText = null, allowCloud = true) { _ ->
+                            isSynthesizing = false
+                            fileRefreshTrigger++
+                            val err = GreetingGenerator.lastCloudError
+                            android.widget.Toast.makeText(
+                                context,
+                                if (err != null) "$err. Used the phone's voice instead." else "Default greeting updated",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    enabled = !isSynthesizing,
+                    colors = ButtonDefaults.buttonColors(containerColor = GlassSurface),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, GlassBorder, RoundedCornerShape(12.dp))
+                ) {
+                    Text(
+                        text = if (isSynthesizing) "Creating greeting..." else "Use this voice for the default greeting",
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        isSynthesizing = true
+                        Thread {
+                            val tmp = File(context.cacheDir, "import_picked.wav")
+                            val ok = runCatching {
+                                context.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                                GreetingGenerator.importGreetingWav(context, tmp, asDefault = true)
+                            }.getOrDefault(false)
+                            tmp.delete()
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                isSynthesizing = false
+                                fileRefreshTrigger++
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (ok) "Voice file installed as the default greeting" else "Couldn't read that file (use a WAV file)",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }.start()
+                    }
+                }
+                TextButton(
+                    onClick = { importLauncher.launch(arrayOf("audio/wav", "audio/x-wav", "audio/wave")) },
+                    enabled = !isSynthesizing,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Import a voice file (WAV) as the default greeting", fontSize = 12.sp, color = AccentBlue)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // 1. Play Current Greeting Out Loud
                 Button(
@@ -660,12 +889,17 @@ fun CustomGreetingDialog(
                         activePlayer = null
                         isPlayingGreeting = false
                         isSynthesizing = true
+                        GreetingGenerator.setElevenSettings(context, elevenKey, elevenVoice)
                         GreetingGenerator.generateVoiceGreetingTts(
                             context = context,
-                            customText = greetingInputText
+                            customText = greetingInputText,
+                            allowCloud = true
                         ) { success ->
                             isSynthesizing = false
                             fileRefreshTrigger++
+                            GreetingGenerator.lastCloudError?.let {
+                                android.widget.Toast.makeText(context, "$it. Used the phone's voice instead.", android.widget.Toast.LENGTH_LONG).show()
+                            }
                         }
                     },
                     enabled = !isSynthesizing && greetingInputText.isNotBlank(),

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
@@ -112,6 +113,7 @@ fun SearchField(
 @Composable
 fun ContactsTab(
     onCallNumber: (String) -> Unit,
+    onOpenDetail: (String, String) -> Unit = { _, number -> onCallNumber(number) },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -132,13 +134,29 @@ fun ContactsTab(
     }
 
     Column(modifier = modifier.fillMaxSize().background(DarkBackground)) {
-        Text(
-            text = "Contacts",
-            fontSize = 34.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Contacts",
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.weight(1f)
+            )
+            // Opens the system contact editor, which asks where to save (phone, SIM, Google/email account).
+            Icon(
+                Icons.Default.Add,
+                contentDescription = "New contact",
+                tint = AccentBlue,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clickable {
+                        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI)) }
+                    }
+            )
+        }
 
         if (!hasPermission) {
             Column(
@@ -184,7 +202,7 @@ fun ContactsTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onCallNumber(c.number) }
+                            .clickable { onOpenDetail(c.name, c.number) }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -211,7 +229,7 @@ fun ContactsTab(
     }
 }
 
-private fun loadContacts(context: android.content.Context): List<ContactEntry> {
+internal fun loadContacts(context: android.content.Context): List<ContactEntry> {
     val out = LinkedHashMap<String, ContactEntry>()
     runCatching {
         context.contentResolver.query(

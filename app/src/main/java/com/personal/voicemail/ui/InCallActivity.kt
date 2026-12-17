@@ -25,6 +25,13 @@ class InCallActivity : ComponentActivity() {
         // Configure Lockscreen Presentation & Display Turn-On
         configureLockscreenBypass()
 
+        // Back from the call screen minimizes it (never hangs up); screens inside it handle Back first.
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                moveTaskToBack(true)
+            }
+        })
+
         setContent {
             PersonalVoicemailTheme {
                 val screeningState by TelecomCallManager.screeningState.collectAsState()
@@ -58,12 +65,5 @@ class InCallActivity : ComponentActivity() {
         }
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        // Prevent accidental back press from hanging up an active call
-        // User must tap the explicit End Call button or minimize to background
-        moveTaskToBack(true)
     }
 }

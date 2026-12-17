@@ -31,6 +31,15 @@ interface IVoicemailAudioService {
     void stopVoicemailSession();
 
     /**
+     * Starts capturing BOTH sides of an active (answered) phone call as 16kHz mono PCM
+     * and streams it to callback.onPcmChunkReceived. Does not touch mute or volume.
+     */
+    void startCallRecording(IAudioChunkCallback callback);
+
+    /** Stops the capture started by startCallRecording without changing any audio state. */
+    void stopCallRecording();
+
+    /**
      * Destroys the remote Shizuku user service and terminates the daemon process.
      */
     void destroy();

@@ -149,6 +149,7 @@ fun MainAppScreen(
 
     var isAllSystemReady by remember { mutableStateOf(checkAllSystemReadiness(context)) }
     var showOptionsMenu by remember { mutableStateOf(false) }
+    var detail by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var showSystemSetupDialog by remember { mutableStateOf(false) }
     var showCustomGreetingDialog by remember { mutableStateOf(false) }
 
@@ -368,10 +369,16 @@ fun MainAppScreen(
                         VoicemailInboxTab()
                     }
                     MainTab.RECENTS.ordinal -> {
-                        RecentsTab(onCallNumber = onCallFromRecents)
+                        RecentsTab(
+                            onCallNumber = onCallFromRecents,
+                            onOpenDetail = { name, number -> detail = name to number }
+                        )
                     }
                     MainTab.CONTACTS.ordinal -> {
-                        ContactsTab(onCallNumber = onCallFromRecents)
+                        ContactsTab(
+                            onCallNumber = onCallFromRecents,
+                            onOpenDetail = { name, number -> detail = name to number }
+                        )
                     }
                     MainTab.DIALPAD.ordinal -> {
                         DialpadTab(initialNumber = dialNumber)
@@ -379,6 +386,11 @@ fun MainAppScreen(
                 }
             }
         }
+    }
+
+    // Contact / number detail page (opened from Recents and Contacts)
+    detail?.let { d ->
+        PersonDetailScreen(name = d.first, number = d.second, onClose = { detail = null })
     }
 
     // Modal dialog for Permissions & System Setup

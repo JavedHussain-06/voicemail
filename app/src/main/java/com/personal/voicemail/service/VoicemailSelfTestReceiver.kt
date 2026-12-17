@@ -29,9 +29,19 @@ class VoicemailSelfTestReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "VoicemailSelfTest"
         const val ACTION_SELF_TEST = "com.personal.voicemail.ACTION_SELF_TEST"
+        const val ACTION_IMPORT_GREETING = "com.personal.voicemail.ACTION_IMPORT_GREETING"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_IMPORT_GREETING) {
+            // Debug builds only: installs cache/import_greeting.wav (a WAV pushed with adb) as the default greeting.
+            if (com.personal.voicemail.BuildConfig.DEBUG) {
+                val f = java.io.File(context.cacheDir, "import_greeting.wav")
+                val ok = f.exists() && com.personal.voicemail.audio.GreetingGenerator.importGreetingWav(context, f, asDefault = true)
+                Log.i(TAG, "[IMPORT_GREETING] imported=$ok")
+            }
+            return
+        }
         if (intent.action != ACTION_SELF_TEST) return
 
         Log.i(TAG, "=======================================================")

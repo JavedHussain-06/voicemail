@@ -54,7 +54,8 @@ class VoicemailApplication : Application() {
             Log.e(TAG, "Failed to initialize greeting WAV", t)
         }
 
-        // 5. Trigger spoken voice greeting TTS synthesis in background
+        // 5. Default greeting voice (Jessica unless the user picked another), then the phone-voice fallback
+        runCatching { com.personal.voicemail.audio.GreetingGenerator.ensureDefaultVoice(this) }
         com.personal.voicemail.audio.GreetingGenerator.generateVoiceGreetingTts(this)
 
         Log.i(TAG, "VoicemailApplication initialized. PID: ${android.os.Process.myPid()}, UID: ${android.os.Process.myUid()}")

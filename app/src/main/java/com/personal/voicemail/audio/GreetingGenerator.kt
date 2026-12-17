@@ -13,6 +13,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -38,6 +41,62 @@ object GreetingGenerator {
 
     @Volatile
     private var isGeneratingTts = false
+
+    /** A ready-made greeting voice shipped inside the app (16 kHz mono WAV, beep already included). */
+    data class GreetingVoice(val id: String, val name: String, val detail: String, val assetName: String)
+
+    val BUNDLED_VOICES: List<GreetingVoice> = listOf(
+        GreetingVoice("jessica", "Jessica", "English - Female - Playful, bright, warm", "voices/jessica.wav"),
+        GreetingVoice("lauren", "Lauren", "English - Female - Friendly, comforting, soft", "voices/lauren.wav"),
+        GreetingVoice("hope", "Hope", "English - Female - Upbeat and clear", "voices/hope.wav"),
+        GreetingVoice("roger", "Roger", "English - Male - Laid-back, casual, resonant", "voices/roger.wav"),
+        GreetingVoice("jackjohn", "Jack John", "English - Male - Conversational and upbeat", "voices/jackjohn.wav"),
+        GreetingVoice("adam", "Adam", "English - Male - Dark and tough", "voices/adam.wav"),
+        GreetingVoice("irina_hi", "Irina", "Hindi - Female - Energetic (Assalamu alaikum)", "voices/irina_hi.wav"),
+        GreetingVoice("viraj_hi", "Viraj", "Hindi - Male - Rich and soft (Assalamu alaikum)", "voices/viraj_hi.wav")
+    )
+
+    const val DEFAULT_VOICE_ID = "jessica"
+    private const val KEY_VOICE_ID = "greeting_voice_id"
+
+    /** The bundled voice the user picked, "other" if the greeting came from somewhere else, null if never chosen. */
+    fun getSelectedVoiceId(context: Context): String? =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_VOICE_ID, null)
+
+    /**
+     * Makes a bundled voice the default greeting. Picking a voice replaces any typed custom greeting,
+     * so the choice takes effect immediately for the next caller.
+     */
+    @Synchronized
+    fun installBundledVoice(context: Context, voiceId: String): Boolean {
+        val voice = BUNDLED_VOICES.firstOrNull { it.id == voiceId } ?: return false
+        val app = context.applicationContext
+        return runCatching {
+            val bytes = app.assets.open(voice.assetName).use { it.readBytes() }
+            if (bytes.size < 64000) {
+                false
+            } else {
+                val dir = File(app.filesDir, GREETING_DIR_NAME).apply { mkdirs() }
+                val root = File(app.filesDir, DEFAULT_GREETING_FILE_NAME)
+                root.writeBytes(bytes)
+                File(dir, DEFAULT_GREETING_FILE_NAME).writeBytes(bytes)
+                File(dir, GREETING_VERSION_MARKER).writeText("v2_normalized")
+                File(dir, CUSTOM_GREETING_FILE_NAME).delete()
+                setSavedCustomGreetingText(app, null)
+                stageToTmpIfPossible(root)
+                app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_VOICE_ID, voiceId)
+                    .putString(KEY_DEFAULT_SOURCE, SOURCE_ELEVEN)
+                    .apply()
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    /** First run: use Jessica unless the user has already chosen something. */
+    fun ensureDefaultVoice(context: Context) {
+        if (getSelectedVoiceId(context) == null) installBundledVoice(context, DEFAULT_VOICE_ID)
+    }
 
     @Synchronized
     fun getActiveGreetingFile(context: Context): File {
@@ -72,6 +131,10 @@ object GreetingGenerator {
             return rootGreeting
         }
 
+        if (installBundledVoice(context, getSelectedVoiceId(context)?.takeIf { id -> BUNDLED_VOICES.any { it.id == id } } ?: DEFAULT_VOICE_ID)) {
+            return rootGreeting
+        }
+
         generateImmediateFallbackGreeting(rootGreeting)
         runCatching { rootGreeting.copyTo(dirGreeting, overwrite = true) }
         stageToTmpIfPossible(rootGreeting)
@@ -90,6 +153,114 @@ object GreetingGenerator {
 
     private const val PREFS_NAME = "greeting_prefs"
     private const val KEY_CUSTOM_TEXT = "custom_greeting_text"
+    private const val KEY_ELEVEN_API = "elevenlabs_api_key"
+    private const val KEY_ELEVEN_VOICE = "elevenlabs_voice_id"
+    private const val KEY_DEFAULT_SOURCE = "default_greeting_source"
+    private const val SOURCE_ELEVEN = "elevenlabs"
+    private const val SOURCE_DEVICE = "device"
+
+    /** Rachel, a calm, clear American English voice from ElevenLabs' stock voices. Any voice ID can be used. */
+    const val DEFAULT_ELEVEN_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"
+    private const val ELEVEN_MODEL_ID = "eleven_multilingual_v2"
+
+    /** Set when the last cloud-voice attempt failed (and the phone's own voice was used instead). */
+    @Volatile
+    var lastCloudError: String? = null
+
+    fun getElevenKey(context: Context): String? =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_ELEVEN_API, null)?.takeIf { it.isNotBlank() }
+
+    fun getElevenVoiceId(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_ELEVEN_VOICE, null)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_ELEVEN_VOICE_ID
+
+    fun setElevenSettings(context: Context, apiKey: String?, voiceId: String?) {
+        val e = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        e.putString(KEY_ELEVEN_API, apiKey?.trim()?.takeIf { it.isNotEmpty() })
+        e.putString(KEY_ELEVEN_VOICE, voiceId?.trim()?.takeIf { it.isNotEmpty() })
+        if (apiKey.isNullOrBlank()) e.putString(KEY_DEFAULT_SOURCE, SOURCE_DEVICE)
+        e.apply()
+    }
+
+    /**
+     * Installs a greeting made elsewhere (for example downloaded from ElevenLabs) from a WAV file of any sample rate:
+     * it is resampled to 16 kHz, volume-levelled, and the beep is added. Returns true when installed.
+     */
+    fun importGreetingWav(context: Context, wav: File, asDefault: Boolean = true): Boolean {
+        val appContext = context.applicationContext
+        val ok = runCatching { processTtsWavTo16kWithBeep(wav, appContext, isCustom = !asDefault) }.getOrDefault(false)
+        if (ok) {
+            if (asDefault) setDefaultSource(appContext, SOURCE_ELEVEN) else setSavedCustomGreetingText(appContext, "Imported voice greeting")
+        }
+        return ok
+    }
+
+    private fun getDefaultSource(context: Context): String? =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_DEFAULT_SOURCE, null)
+
+    private fun setDefaultSource(context: Context, source: String) {
+        // A greeting made another way (cloud voice, phone voice, imported file) is no longer a bundled voice.
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_DEFAULT_SOURCE, source)
+            .putString(KEY_VOICE_ID, "other")
+            .apply()
+    }
+
+    /**
+     * Renders the text with ElevenLabs once (raw 16 kHz mono PCM) and wraps it in a WAV file.
+     * Nothing here runs during calls: it only runs when the user asks for a new greeting.
+     */
+    private fun synthesizeWithElevenLabs(context: Context, text: String, outWav: File): Boolean {
+        val key = getElevenKey(context) ?: return false
+        val voice = getElevenVoiceId(context)
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("https://api.elevenlabs.io/v1/text-to-speech/" + voice + "?output_format=pcm_16000").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 60000
+                doOutput = true
+                setRequestProperty("xi-api-key", key)
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "audio/pcm")
+            }
+            val body = JSONObject()
+                .put("text", text)
+                .put("model_id", ELEVEN_MODEL_ID)
+                .put("voice_settings", JSONObject().put("stability", 0.55).put("similarity_boost", 0.75).put("style", 0.0))
+                .toString()
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code != 200) {
+                val err = runCatching { conn.errorStream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
+                lastCloudError = when (code) {
+                    401 -> "ElevenLabs rejected the API key (401)"
+                    404 -> "ElevenLabs voice ID not found (404)"
+                    422 -> "ElevenLabs rejected the request (422)"
+                    429 -> "ElevenLabs limit reached (429)"
+                    else -> "ElevenLabs error $code"
+                }
+                Log.w(TAG, "ElevenLabs failed: HTTP $code ${err.take(300)}")
+                return false
+            }
+            val pcm = conn.inputStream.use { it.readBytes() }
+            if (pcm.size < SAMPLE_RATE_HZ) { // under half a second of audio
+                lastCloudError = "ElevenLabs returned no audio"
+                return false
+            }
+            FileOutputStream(outWav).use { os ->
+                writeWavHeader(os, pcm.size.toLong(), SAMPLE_RATE_HZ, 1, 16)
+                os.write(pcm)
+            }
+            return true
+        } catch (t: Throwable) {
+            lastCloudError = "Couldn't reach ElevenLabs (" + (t.message ?: t.javaClass.simpleName) + ")"
+            Log.w(TAG, "ElevenLabs request failed", t)
+            return false
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     fun getSavedCustomGreetingText(context: Context): String? {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -127,17 +298,53 @@ object GreetingGenerator {
     fun generateVoiceGreetingTts(
         context: Context,
         customText: String? = null,
+        allowCloud: Boolean = false,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        val appContext = context.applicationContext
+        val isCustom = !customText.isNullOrBlank()
+
+        // App start-up regenerates the default greeting with the phone's voice. Don't overwrite a natural-voice one.
+        if (!isCustom && !allowCloud && getDefaultSource(appContext) == SOURCE_ELEVEN) {
+            val existing = File(appContext.filesDir, DEFAULT_GREETING_FILE_NAME)
+            if (existing.exists() && existing.length() >= 64000) {
+                onComplete?.invoke(true)
+                return
+            }
+        }
+
         if (isGeneratingTts) {
             onComplete?.invoke(false)
             return
         }
         isGeneratingTts = true
 
-        val appContext = context.applicationContext
-        val isCustom = !customText.isNullOrBlank()
         val textToSynthesize = if (isCustom) customText!!.trim() else GREETING_SPOKEN_TEXT
+        lastCloudError = null
+
+        if (allowCloud && getElevenKey(appContext) != null) {
+            Thread({
+                val tmp = File(appContext.cacheDir, "temp_eleven_greeting.wav")
+                val ok = runCatching {
+                    synthesizeWithElevenLabs(appContext, textToSynthesize, tmp) &&
+                        processTtsWavTo16kWithBeep(tmp, appContext, isCustom = isCustom)
+                }.getOrDefault(false)
+                tmp.delete()
+                isGeneratingTts = false
+                if (ok) {
+                    if (isCustom) setSavedCustomGreetingText(appContext, textToSynthesize) else setDefaultSource(appContext, SOURCE_ELEVEN)
+                    Handler(Looper.getMainLooper()).post { onComplete?.invoke(true) }
+                } else {
+                    // Fall back to the phone's own voice so a greeting always exists; lastCloudError says why.
+                    val reason = lastCloudError
+                    Handler(Looper.getMainLooper()).post {
+                        generateVoiceGreetingTts(appContext, customText, allowCloud = false, onComplete = onComplete)
+                        lastCloudError = reason
+                    }
+                }
+            }, "ElevenLabsGreeting").start()
+            return
+        }
 
         val mainHandler = Handler(Looper.getMainLooper())
 
@@ -165,6 +372,8 @@ object GreetingGenerator {
                                     val success = processTtsWavTo16kWithBeep(tempTtsFile, appContext, isCustom = isCustom)
                                     if (success && isCustom) {
                                         setSavedCustomGreetingText(appContext, textToSynthesize)
+                                    } else if (success) {
+                                        setDefaultSource(appContext, SOURCE_DEVICE)
                                     }
                                     isGeneratingTts = false
                                     engine.shutdown()

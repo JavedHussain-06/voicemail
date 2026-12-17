@@ -425,7 +425,27 @@ class VoicemailUserService : IVoicemailAudioService.Stub {
         return sampleRate
     }
 
-    private fun executePhaseBDownlinkCapture(callback: IAudioChunkCallback) {
+    @Synchronized
+    override fun startCallRecording(callback: IAudioChunkCallback?) {
+        if (callback == null) return
+        stopCallRecordingInternal()
+        isSessionActive.set(true)
+        executePhaseBDownlinkCapture(callback, preferFullCall = true)
+    }
+
+    @Synchronized
+    override fun stopCallRecording() {
+        stopCallRecordingInternal()
+    }
+
+    private fun stopCallRecordingInternal() {
+        isSessionActive.set(false)
+        isRecordingActive.set(false)
+        runCatching { activeRecordingThread?.interrupt(); activeRecordingThread = null }
+        runCatching { currentAudioRecord?.stop(); currentAudioRecord?.release(); currentAudioRecord = null }
+    }
+
+    private fun executePhaseBDownlinkCapture(callback: IAudioChunkCallback, preferFullCall: Boolean = false) {
         val am = audioManager ?: return
         val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
         val telephonyInputDevice = inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
@@ -489,12 +509,22 @@ class VoicemailUserService : IVoicemailAudioService.Stub {
             }
         }
 
-        val candidates = mutableListOf(
-            Pair(AUDIO_SOURCE_VOICE_DOWNLINK, true),
-            Pair(AUDIO_SOURCE_VOICE_DOWNLINK, false),
-            Pair(AUDIO_SOURCE_VOICE_CALL, true),
-            Pair(AUDIO_SOURCE_VOICE_CALL, false)
-        )
+        val candidates = if (preferFullCall) {
+            // Call recording wants both voices, so try the combined VOICE_CALL source first.
+            mutableListOf(
+                Pair(AUDIO_SOURCE_VOICE_CALL, true),
+                Pair(AUDIO_SOURCE_VOICE_CALL, false),
+                Pair(AUDIO_SOURCE_VOICE_DOWNLINK, true),
+                Pair(AUDIO_SOURCE_VOICE_DOWNLINK, false)
+            )
+        } else {
+            mutableListOf(
+                Pair(AUDIO_SOURCE_VOICE_DOWNLINK, true),
+                Pair(AUDIO_SOURCE_VOICE_DOWNLINK, false),
+                Pair(AUDIO_SOURCE_VOICE_CALL, true),
+                Pair(AUDIO_SOURCE_VOICE_CALL, false)
+            )
+        }
         candidates.add(Pair(MediaRecorder.AudioSource.VOICE_RECOGNITION, false))
         candidates.add(Pair(MediaRecorder.AudioSource.VOICE_COMMUNICATION, false))
 
@@ -512,6 +542,7 @@ class VoicemailUserService : IVoicemailAudioService.Stub {
             return
         }
 
+        Log.i(TAG, "Capture source in use: ${candidates[candidateIndex].first} (preferFullCall=$preferFullCall)")
         currentAudioRecord = activeRecord
         isRecordingActive.set(true)
 

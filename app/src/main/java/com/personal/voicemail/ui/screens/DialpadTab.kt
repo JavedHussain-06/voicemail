@@ -360,7 +360,7 @@ private fun IOSKeypadButton(
     }
 }
 
-private fun querySimAccounts(context: Context): List<SimAccountOption> {
+internal fun querySimAccounts(context: Context): List<SimAccountOption> {
     val results = ArrayList<SimAccountOption>()
     val telecomManager = context.getSystemService(TelecomManager::class.java)
     val subscriptionManager = context.getSystemService(SubscriptionManager::class.java)
@@ -395,7 +395,7 @@ private fun querySimAccounts(context: Context): List<SimAccountOption> {
     return results.sortedBy { it.slotIndex }
 }
 
-private fun placeOutgoingCall(
+internal fun placeOutgoingCall(
     context: Context,
     number: String,
     accountHandle: PhoneAccountHandle?

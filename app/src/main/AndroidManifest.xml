@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Essential Telecom & Calling Permissions for Default Dialer Role -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
@@ -109,9 +111,7 @@
             <meta-data
                 android:name="android.telecom.IN_CALL_SERVICE_UI"
                 android:value="true" />
-            <meta-data
-                android:name="android.telecom.IN_CALL_SERVICE_RINGING"
-                android:value="true" />
+            <!-- No IN_CALL_SERVICE_RINGING: the phone system plays the ringtone, vibration and respects silent/DND. -->
             <intent-filter>
                 <action android:name="android.telecom.InCallService" />
             </intent-filter>
@@ -123,6 +123,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="com.personal.voicemail.ACTION_SELF_TEST" />
+                <action android:name="com.personal.voicemail.ACTION_IMPORT_GREETING" />
             </intent-filter>
         </receiver>
 

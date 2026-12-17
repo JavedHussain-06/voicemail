@@ -44,6 +44,17 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhoneForwarded
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Message
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapCalls
 import androidx.compose.material.icons.filled.Voicemail
 import androidx.compose.material.icons.filled.VolumeDown
@@ -72,10 +83,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal.voicemail.recognition.LiveVoicemailTranscriber
+import com.personal.voicemail.service.Participant
 import com.personal.voicemail.service.TelecomCallManager
+import com.personal.voicemail.service.WaitingCallInfo
 import com.personal.voicemail.service.TelecomCallManager.CallScreeningState
 import com.personal.voicemail.ui.components.GlassmorphicCard
-import com.personal.voicemail.ui.components.GlassmorphicCircleButton
 import com.personal.voicemail.ui.components.LiveSpeechWaveform
 import com.personal.voicemail.ui.components.SimBadge
 import com.personal.voicemail.ui.theme.CallAcceptGreen
@@ -95,6 +107,7 @@ fun InCallScreen(
 
     val screeningState by TelecomCallManager.screeningState.collectAsState()
     val callerName by TelecomCallManager.callerName.collectAsState()
+    val registeredName by TelecomCallManager.registeredName.collectAsState()
     val phoneNumber by TelecomCallManager.phoneNumber.collectAsState()
     val simDisplayName by TelecomCallManager.simDisplayName.collectAsState()
     val simSlotIndex by TelecomCallManager.simSlotIndex.collectAsState()
@@ -105,8 +118,30 @@ fun InCallScreen(
     val isScreeningSpeakerOn by TelecomCallManager.isScreeningSpeakerOn.collectAsState()
     val canConference by TelecomCallManager.canConference.collectAsState()
     val hasMultipleCalls by TelecomCallManager.hasMultipleCalls.collectAsState()
+    val isRecording by TelecomCallManager.isRecording.collectAsState()
+    val recordingSeconds by TelecomCallManager.recordingSeconds.collectAsState()
     val endReason by TelecomCallManager.endReason.collectAsState()
     val isConnecting by TelecomCallManager.isConnecting.collectAsState()
+    val isHdCall by TelecomCallManager.isHdCall.collectAsState()
+    val waiting by TelecomCallManager.waiting.collectAsState()
+    val participants by TelecomCallManager.participants.collectAsState()
+    var showConference by remember { mutableStateOf(false) }
+    // null = closed, false = decline the ringing call, true = decline the waiting call
+    var quickReplyForWaiting by remember { mutableStateOf<Boolean?>(null) }
+    val isWifiCall by TelecomCallManager.isWifiCall.collectAsState()
+
+    // Live calls (dialing / answered) use the phone-style layout; it also stays for the "Call Ended" moment.
+    var lastWasStock by remember { mutableStateOf(false) }
+    LaunchedEffect(screeningState) {
+        if (screeningState == CallScreeningState.OUTGOING_DIALING || screeningState == CallScreeningState.ACTIVE_CALL) {
+            lastWasStock = true
+        } else if (screeningState != CallScreeningState.DISCONNECTED) {
+            lastWasStock = false
+        }
+    }
+    val useStock = screeningState == CallScreeningState.OUTGOING_DIALING ||
+        screeningState == CallScreeningState.ACTIVE_CALL ||
+        (screeningState == CallScreeningState.DISCONNECTED && lastWasStock)
 
     // Mute notice: stays visible while muted, and "Microphone on" flashes for 2 seconds after unmuting.
     var showUnmutedNotice by remember { mutableStateOf(false) }
@@ -126,6 +161,12 @@ fun InCallScreen(
     var showKeypadOverlay by remember { mutableStateOf(false) }
     var showAddCallOverlay by remember { mutableStateOf(false) }
 
+    // Back closes the keypad / add-call screen first instead of leaving the call screen.
+    androidx.activity.compose.BackHandler(enabled = showKeypadOverlay || showAddCallOverlay) {
+        showKeypadOverlay = false
+        showAddCallOverlay = false
+    }
+
     // If call disconnected, show "Call Ended" briefly before auto-dismiss
     LaunchedEffect(screeningState) {
         if (screeningState == CallScreeningState.DISCONNECTED) {
@@ -137,19 +178,46 @@ fun InCallScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF16161E),
-                        DarkBackground,
-                        Color(0xFF0F0F14)
-                    )
-                )
-            )
+            .background(DarkBackground)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        Column(
+        if (useStock) {
+            StockCallLayout(
+                name = callerName ?: phoneNumber.ifEmpty { "Phone Call" },
+                registeredName = registeredName,
+                number = phoneNumber,
+                showNumber = !callerName.isNullOrBlank() && callerName != "Conference call",
+                participantCount = participants.size,
+                onManageConference = { showConference = true },
+                simName = simDisplayName,
+                state = screeningState,
+                isConnecting = isConnecting,
+                durationSeconds = callDuration,
+                isHd = isHdCall,
+                isWifi = isWifiCall,
+                isMuted = isMuted,
+                isHold = isHold,
+                isRecording = isRecording,
+                recordingSeconds = recordingSeconds,
+                canConference = canConference,
+                hasMultipleCalls = hasMultipleCalls,
+                endReason = endReason,
+                muteNotice = when {
+                    isMuted -> "Microphone muted - the other person can't hear you"
+                    showUnmutedNotice -> "Microphone on - the other person can hear you"
+                    else -> null
+                },
+                onToggleMute = { TelecomCallManager.toggleMute() },
+                onToggleKeypad = { showKeypadOverlay = !showKeypadOverlay },
+                onToggleHold = { TelecomCallManager.toggleHold() },
+                onAddCall = { showAddCallOverlay = true },
+                onMergeCalls = { TelecomCallManager.mergeConference() },
+                onSwapCalls = { TelecomCallManager.swapCalls() },
+                onToggleRecord = { TelecomCallManager.toggleRecording() },
+                onEndCall = { TelecomCallManager.endCall() }
+            )
+        } else Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 24.dp, vertical = 16.dp),
@@ -173,6 +241,17 @@ fun InCallScreen(
                     color = TextPrimary,
                     textAlign = TextAlign.Center
                 )
+
+                if (!registeredName.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "($registeredName)",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
 
                 if (!callerName.isNullOrBlank() && phoneNumber.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -203,6 +282,24 @@ fun InCallScreen(
                     inCallState && isMuted -> "Microphone muted - the other person can't hear you" to Color(0xFFFF9500)
                     inCallState && showUnmutedNotice -> "Microphone on - the other person can hear you" to Color(0xFF34C759)
                     else -> null
+                }
+                if (isRecording) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(CallEndRed)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Recording  " + formatCallDuration(recordingSeconds),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = CallEndRed
+                        )
+                    }
                 }
                 if (notice != null) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -251,6 +348,7 @@ fun InCallScreen(
             when (screeningState) {
                 CallScreeningState.INCOMING_RINGING -> {
                     IncomingCallControls(
+                        onMessage = { quickReplyForWaiting = false },
                         onVoicemail = { TelecomCallManager.sendToLiveVoicemail() },
                         onDecline = { TelecomCallManager.endCall() },
                         onAnswer = { TelecomCallManager.answerCallNormally() }
@@ -295,7 +393,8 @@ fun InCallScreen(
                         onAddCall = { showAddCallOverlay = true },
                         onMergeCalls = { TelecomCallManager.mergeConference() },
                         onSwapCalls = { TelecomCallManager.swapCalls() },
-                        onSendToVoicemail = { TelecomCallManager.sendToLiveVoicemail() },
+                        isRecording = isRecording,
+                        onToggleRecord = { TelecomCallManager.toggleRecording() },
                         onEndCall = { TelecomCallManager.endCall() }
                     )
                 }
@@ -304,6 +403,38 @@ fun InCallScreen(
                     Spacer(modifier = Modifier.height(80.dp))
                 }
             }
+        }
+
+        // Call waiting banner (a second call is ringing while this call continues)
+        waiting?.let { w ->
+            WaitingCallBanner(
+                info = w,
+                onHoldAndAnswer = { TelecomCallManager.holdAndAnswerWaiting() },
+                onEndAndAnswer = { TelecomCallManager.endAndAnswerWaiting() },
+                onDecline = { TelecomCallManager.declineWaiting() },
+                onMessage = { quickReplyForWaiting = true },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showConference && participants.isNotEmpty(),
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
+        ) {
+            ConferenceScreen(participants = participants, onClose = { showConference = false })
+        }
+
+        quickReplyForWaiting?.let { forWaiting ->
+            val target = if (forWaiting) waiting?.call else null
+            QuickReplyDialog(
+                replies = TelecomCallManager.quickReplies(target ?: TelecomCallManager.currentCall),
+                onPick = { text ->
+                    if (forWaiting) TelecomCallManager.declineWaiting(text) else TelecomCallManager.declineWithMessage(text)
+                    quickReplyForWaiting = null
+                },
+                onDismiss = { quickReplyForWaiting = null }
+            )
         }
 
         // Interactive In-Call DTMF Keypad Overlay
@@ -325,13 +456,7 @@ fun InCallScreen(
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut()
         ) {
-            AddCallOverlay(
-                onClose = { showAddCallOverlay = false },
-                onPlaceCall = { number ->
-                    showAddCallOverlay = false
-                    TelecomCallManager.currentInCallService?.placeSecondCall(number)
-                }
-            )
+            AddCallScreen(onClose = { showAddCallOverlay = false })
         }
     }
 }
@@ -364,12 +489,14 @@ private fun StatusPill(
         CallScreeningState.IDLE -> ""
     }
 
+    val pillColor = when (state) {
+        CallScreeningState.SCREENING_ANSWERING, CallScreeningState.SCREENING_GREETING -> Color(0xFFFF9500)
+        CallScreeningState.SCREENING_LIVE_VOICEMAIL -> Color(0xFF34C759)
+        CallScreeningState.ACTIVE_CALL -> if (isHold) Color(0xFFFF9500) else TextSecondary
+        else -> TextSecondary
+    }
     Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(pillBg)
-            .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (state == CallScreeningState.SCREENING_LIVE_VOICEMAIL) {
@@ -382,9 +509,9 @@ private fun StatusPill(
 
         Text(
             text = pillText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = TextPrimary
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Normal,
+            color = pillColor
         )
     }
 }
@@ -425,7 +552,7 @@ private fun OutgoingCallDialingCard() {
  * offers right now (phone earpiece, speaker, wired headset, Bluetooth device).
  */
 @Composable
-private fun AudioRouteButton() {
+private fun AudioRouteButton(plain: Boolean = false) {
     val route by TelecomCallManager.currentAudioRoute.collectAsState()
     val supported by TelecomCallManager.supportedRouteMask.collectAsState()
     var showPicker by remember { mutableStateOf(false) }
@@ -440,14 +567,27 @@ private fun AudioRouteButton() {
     val current = options.firstOrNull { (mask, _, _) -> (route and mask) != 0 }
     val onSpeakerOnly = (supported and (android.telecom.CallAudioState.ROUTE_BLUETOOTH or android.telecom.CallAudioState.ROUTE_WIRED_HEADSET)) == 0
 
-    GlassmorphicCircleButton(
-        icon = current?.third ?: Icons.Default.VolumeUp,
-        label = current?.second ?: "Audio",
-        isSelected = route != android.telecom.CallAudioState.ROUTE_EARPIECE,
-        onClick = {
-            if (onSpeakerOnly) TelecomCallManager.toggleSpeaker() else showPicker = true
-        }
-    )
+    val onAudioClick = {
+        if (onSpeakerOnly) TelecomCallManager.toggleSpeaker() else showPicker = true
+    }
+    if (plain) {
+        val active = route != android.telecom.CallAudioState.ROUTE_EARPIECE
+        Icon(
+            imageVector = current?.third ?: Icons.Default.VolumeUp,
+            contentDescription = current?.second ?: "Audio",
+            tint = if (active) Color(0xFF0A84FF) else Color.White,
+            modifier = Modifier
+                .size(34.dp)
+                .clickable { onAudioClick() }
+        )
+    } else {
+        GlassmorphicCircleButton(
+            icon = current?.third ?: Icons.Default.VolumeUp,
+            label = current?.second ?: "Audio",
+            isSelected = route != android.telecom.CallAudioState.ROUTE_EARPIECE,
+            onClick = { onAudioClick() }
+        )
+    }
 
     if (showPicker) {
         AlertDialog(
@@ -550,8 +690,9 @@ private fun ScreeningTranscriptCard(
         modifier = Modifier
             .fillMaxSize()
             .padding(vertical = 4.dp),
-        cornerRadius = 28.dp,
-        backgroundColor = Color(0x24FFFFFF)
+        cornerRadius = 14.dp,
+        backgroundColor = Color(0xFF1C1C1E),
+        borderColor = Color.Transparent
     ) {
         Column(
             modifier = Modifier
@@ -661,40 +802,21 @@ private fun ActiveCallWaveformCard(
     callDuration: Int,
     isHold: Boolean
 ) {
-    GlassmorphicCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(260.dp),
-        cornerRadius = 28.dp
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
+    // The iPhone keeps the middle of the call screen empty; only show a hint when the call is held.
+    if (isHold) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                imageVector = if (isHold) Icons.Default.Pause else Icons.Default.Call,
+                imageVector = Icons.Default.Pause,
                 contentDescription = null,
-                tint = if (isHold) Color(0xFFFF9500) else CallAcceptGreen,
-                modifier = Modifier.size(54.dp)
+                tint = Color(0xFFFF9500),
+                modifier = Modifier.size(22.dp)
             )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (isHold) "Call on Hold" else "Call in Progress",
+                text = "Call on Hold",
                 fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimary
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = formatCallDuration(callDuration),
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFFFF9500)
             )
         }
     }
@@ -732,6 +854,7 @@ private fun IncomingCallRingingCard(rmsLevel: Float) {
 
 @Composable
 private fun IncomingCallControls(
+    onMessage: () -> Unit,
     onVoicemail: () -> Unit,
     onDecline: () -> Unit,
     onAnswer: () -> Unit
@@ -751,6 +874,16 @@ private fun IncomingCallControls(
             containerColor = CallEndRed,
             iconTint = Color.White,
             onClick = onDecline
+        )
+
+        // Decline with a text message
+        GlassmorphicCircleButton(
+            icon = Icons.Default.Message,
+            label = "Message",
+            size = 68.dp,
+            containerColor = Color(0xFF2C2C2E),
+            iconTint = Color.White,
+            onClick = onMessage
         )
 
         // Voicemail - Purple/Blue button
@@ -853,7 +986,8 @@ private fun ActiveCallControls(
     onAddCall: () -> Unit,
     onMergeCalls: () -> Unit,
     onSwapCalls: () -> Unit,
-    onSendToVoicemail: () -> Unit,
+    isRecording: Boolean,
+    onToggleRecord: () -> Unit,
     onEndCall: () -> Unit
 ) {
     Column(
@@ -914,11 +1048,11 @@ private fun ActiveCallControls(
             )
 
             GlassmorphicCircleButton(
-                icon = Icons.Default.Voicemail,
-                label = "Voicemail",
-                containerColor = Color(0xFF5E5CE6),
-                iconTint = Color.White,
-                onClick = onSendToVoicemail
+                icon = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                label = if (isRecording) "Stop" else "Record",
+                containerColor = if (isRecording) CallEndRed else Color(0xFF2C2C2E),
+                iconTint = if (isRecording) Color.White else CallEndRed,
+                onClick = onToggleRecord
             )
         }
 
@@ -985,7 +1119,11 @@ private fun AddCallOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xE60A0A0C))
+            .background(Color(0xFF000000))
+            .clickable(
+                interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) { }
             .padding(24.dp)
     ) {
         Column(
@@ -1109,7 +1247,11 @@ private fun DtmfKeypadOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xE60A0A0C))
+            .background(Color(0xFF000000))
+            .clickable(
+                interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) { }
             .padding(24.dp)
     ) {
         Column(
@@ -1206,4 +1348,467 @@ private fun formatCallDuration(seconds: Int): String {
     val m = seconds / 60
     val s = seconds % 60
     return String.format("%02d:%02d", m, s)
+}
+
+@Composable
+private fun GlassmorphicCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String? = null,
+    size: androidx.compose.ui.unit.Dp = 76.dp,
+    containerColor: Color = Color(0xFF2C2C2E),
+    iconTint: Color = Color.White,
+    isSelected: Boolean = false,
+    onClick: () -> Unit
+) {
+    // iPhone call buttons: flat gray circle, white circle with a dark icon when switched on.
+    val bg = if (isSelected) Color.White else containerColor
+    val fg = if (isSelected) Color.Black else iconTint
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(bg)
+                .clickable { onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(size * 0.42f)
+            )
+        }
+        if (label != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(text = label, fontSize = 13.sp, color = Color.White)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phone-style live call screen: big name, "SIM 1 Ringing" status, 3x2 button grid, keypad / end / audio row.
+// ---------------------------------------------------------------------------------------------
+@Composable
+private fun StockCallLayout(
+    name: String,
+    registeredName: String?,
+    number: String,
+    showNumber: Boolean,
+    simName: String,
+    state: CallScreeningState,
+    isConnecting: Boolean,
+    durationSeconds: Int,
+    isHd: Boolean,
+    isWifi: Boolean,
+    isMuted: Boolean,
+    isHold: Boolean,
+    isRecording: Boolean,
+    recordingSeconds: Int,
+    canConference: Boolean,
+    hasMultipleCalls: Boolean,
+    participantCount: Int,
+    onManageConference: () -> Unit,
+    endReason: String?,
+    muteNotice: String?,
+    onToggleMute: () -> Unit,
+    onToggleKeypad: () -> Unit,
+    onToggleHold: () -> Unit,
+    onAddCall: () -> Unit,
+    onMergeCalls: () -> Unit,
+    onSwapCalls: () -> Unit,
+    onToggleRecord: () -> Unit,
+    onEndCall: () -> Unit
+) {
+    val context = LocalContext.current
+    val isActive = state == CallScreeningState.ACTIVE_CALL
+    val isDialing = state == CallScreeningState.OUTGOING_DIALING
+    var showNotes by remember { mutableStateOf(false) }
+    var noteText by remember { mutableStateOf("") }
+
+    val statusText = when (state) {
+        CallScreeningState.OUTGOING_DIALING -> "$simName " + if (isConnecting) "Connecting…" else "Calling…"
+        CallScreeningState.ACTIVE_CALL -> if (isHold) "$simName On Hold" else "$simName  " + formatCallDuration(durationSeconds)
+        CallScreeningState.DISCONNECTED -> "Call Ended"
+        else -> ""
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(modifier = Modifier.height(88.dp))
+
+        Text(
+            text = name,
+            fontSize = 46.sp,
+            fontWeight = FontWeight.Normal,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (!registeredName.isNullOrBlank()) {
+            Text(text = "($registeredName)", fontSize = 20.sp, color = Color(0xFFD1D1D6), textAlign = TextAlign.Center)
+        }
+        if (showNumber && number.isNotBlank()) {
+            Text(text = number, fontSize = 18.sp, color = Color(0xFF8E8E93), textAlign = TextAlign.Center)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if ((isHd || isWifi) && state != CallScreeningState.DISCONNECTED) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFFE5E5EA))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = if (isWifi) "Wi-Fi" else "HD",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(text = statusText, fontSize = 22.sp, color = if (isHold) Color(0xFFFF9500) else Color.White)
+        }
+
+        if (participantCount > 0 && state == CallScreeningState.ACTIVE_CALL) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF2C2C2E))
+                    .clickable { onManageConference() }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Manage conference ($participantCount people)", fontSize = 15.sp, color = Color(0xFF0A84FF))
+            }
+        }
+
+        if (isRecording) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(CallEndRed))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Recording  " + formatCallDuration(recordingSeconds),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = CallEndRed
+                )
+            }
+        }
+        val notice: Pair<String, Color>? = when {
+            state == CallScreeningState.DISCONNECTED && endReason != null -> endReason to Color(0xFFFF6B6B)
+            state != CallScreeningState.DISCONNECTED && muteNotice != null ->
+                muteNotice to (if (isMuted) Color(0xFFFF9500) else Color(0xFF34C759))
+            else -> null
+        }
+        if (notice != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = notice.first,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = notice.second,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        // Row 1: Notes, Add call (Merge), Mute
+        Row(modifier = Modifier.fillMaxWidth()) {
+            StockButton(Icons.Outlined.Description, "Notes", Modifier.weight(1f)) { showNotes = true }
+            if (canConference) {
+                StockButton(Icons.Default.CallMerge, "Merge", Modifier.weight(1f), tint = Color(0xFF34C759)) { onMergeCalls() }
+            } else {
+                StockButton(Icons.Outlined.AddCircleOutline, "Add call", Modifier.weight(1f), enabled = isActive) { onAddCall() }
+            }
+            StockButton(
+                icon = if (isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                label = "Mute",
+                modifier = Modifier.weight(1f),
+                enabled = isActive,
+                tint = if (isMuted) Color(0xFFFF9500) else Color.White
+            ) { onToggleMute() }
+        }
+        Spacer(modifier = Modifier.height(22.dp))
+        // Row 2: Record, Video call, Hold
+        Row(modifier = Modifier.fillMaxWidth()) {
+            StockButton(
+                icon = if (isRecording) Icons.Default.Stop else Icons.Outlined.RadioButtonChecked,
+                label = if (isRecording) "Stop" else "Record",
+                modifier = Modifier.weight(1f),
+                enabled = isActive,
+                tint = if (isRecording) CallEndRed else Color.White
+            ) { onToggleRecord() }
+            StockButton(Icons.Outlined.Videocam, "Video call", Modifier.weight(1f), enabled = false) {}
+            StockButton(
+                icon = if (isHold) Icons.Outlined.PlayCircle else Icons.Outlined.PauseCircle,
+                label = if (isHold) "Unhold" else "Hold",
+                modifier = Modifier.weight(1f),
+                enabled = isActive,
+                tint = if (isHold) Color(0xFFFF9500) else Color.White
+            ) { onToggleHold() }
+        }
+
+        if (hasMultipleCalls) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF2C2C2E))
+                        .clickable { onSwapCalls() }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.SwapCalls, contentDescription = "Swap calls", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Swap calls", fontSize = 14.sp, color = Color.White)
+                }
+                if (canConference) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF34C759))
+                            .clickable { onMergeCalls() }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.CallMerge, contentDescription = "Merge calls", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Merge calls", fontSize = 14.sp, color = Color.White)
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(44.dp))
+
+        // Bottom row: keypad, end call, audio output
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 28.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Dialpad,
+                    contentDescription = "Keypad",
+                    tint = if (isActive) Color.White else Color(0xFF5A5A5E),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clickable(enabled = isActive) { onToggleKeypad() }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(width = 92.dp, height = 70.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xFFF2554F))
+                    .clickable { onEndCall() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CallEnd,
+                    contentDescription = "End call",
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                AudioRouteButton(plain = true)
+            }
+        }
+    }
+
+    if (showNotes) {
+        AlertDialog(
+            onDismissRequest = { showNotes = false },
+            title = { Text("Call note") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    placeholder = { Text("Write a note about this call") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (noteText.isNotBlank()) {
+                        CallNotes.save(context, number, name, noteText.trim())
+                        android.widget.Toast.makeText(context, "Note saved", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    noteText = ""
+                    showNotes = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showNotes = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun StockButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = Color.White,
+    onClick: () -> Unit
+) {
+    val c = if (enabled) tint else Color(0xFF5A5A5E)
+    Column(
+        modifier = modifier.clickable(enabled = enabled) { onClick() }.padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = c, modifier = Modifier.size(40.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(text = label, fontSize = 17.sp, color = c)
+    }
+}
+
+@Composable
+private fun WaitingCallBanner(
+    info: WaitingCallInfo,
+    onHoldAndAnswer: () -> Unit,
+    onEndAndAnswer: () -> Unit,
+    onDecline: () -> Unit,
+    onMessage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(10.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF1C1C1E))
+            .padding(16.dp)
+    ) {
+        Text("Incoming call", fontSize = 13.sp, color = Color(0xFF8E8E93))
+        Text(info.name ?: info.number, fontSize = 22.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+        if (!info.registeredName.isNullOrBlank()) Text("(" + info.registeredName + ")", fontSize = 15.sp, color = Color(0xFFD1D1D6))
+        if (info.name != null) Text(info.number, fontSize = 14.sp, color = Color(0xFF8E8E93))
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WaitingButton("Hold & answer", Color(0xFF34C759), Modifier.weight(1f), onHoldAndAnswer)
+            WaitingButton("End & answer", Color(0xFFFF9F0A), Modifier.weight(1f), onEndAndAnswer)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WaitingButton("Decline", Color(0xFFFF3B30), Modifier.weight(1f), onDecline)
+            WaitingButton("Message", Color(0xFF3A3A3C), Modifier.weight(1f), onMessage)
+        }
+    }
+}
+
+@Composable
+private fun WaitingButton(label: String, color: Color, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(color)
+            .clickable { onClick() }
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) { Text(label, fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold) }
+}
+
+@Composable
+private fun ConferenceScreen(participants: List<Participant>, onClose: () -> Unit) {
+    androidx.activity.compose.BackHandler { onClose() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) { }
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Conference (" + participants.size + ")", fontSize = 24.sp, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("Done", fontSize = 18.sp, color = Color(0xFF0A84FF), modifier = Modifier.clickable { onClose() }.padding(8.dp))
+        }
+        participants.forEach { p ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF1C1C1E))
+                    .padding(16.dp)
+            ) {
+                Text(p.name, fontSize = 19.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                if (p.number.isNotBlank() && p.number != p.name) Text(p.number, fontSize = 14.sp, color = Color(0xFF8E8E93))
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (p.canSeparate) {
+                        WaitingButton("Talk privately", Color(0xFF3A3A3C), Modifier.weight(1f)) {
+                            TelecomCallManager.separateParticipant(p)
+                            onClose()
+                        }
+                    }
+                    WaitingButton("Remove", Color(0xFFFF3B30), Modifier.weight(1f)) { TelecomCallManager.dropParticipant(p) }
+                }
+            }
+        }
+        if (participants.any { !it.canSeparate }) {
+            Text(
+                "Your carrier doesn't allow talking privately with some participants.",
+                fontSize = 13.sp,
+                color = Color(0xFF8E8E93),
+                modifier = Modifier.padding(top = 10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickReplyDialog(replies: List<String>, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    var custom by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Decline with message") },
+        text = {
+            Column {
+                if (!custom) {
+                    replies.forEach { r ->
+                        TextButton(onClick = { onPick(r) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(r, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    TextButton(onClick = { custom = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Custom message…", modifier = Modifier.fillMaxWidth(), color = Color(0xFF0A84FF))
+                    }
+                } else {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        placeholder = { Text("Type a message") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (custom) TextButton(onClick = { if (text.isNotBlank()) onPick(text.trim()) }) { Text("Send") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }

@@ -348,6 +348,26 @@ class ShizukuAudioController private constructor(private val context: Context) {
         }
     }
 
+    fun startCallRecording(callback: IAudioChunkCallback) {
+        bindUserService { service ->
+            if (service != null) {
+                try {
+                    service.startCallRecording(callback)
+                } catch (e: RemoteException) {
+                    try { callback.onError("RemoteException: ${e.message}") } catch (ignored: Throwable) {}
+                }
+            } else {
+                try { callback.onError("VoicemailUserService unavailable") } catch (ignored: Throwable) {}
+            }
+        }
+    }
+
+    fun stopCallRecording() {
+        try {
+            userService?.stopCallRecording()
+        } catch (ignored: RemoteException) {}
+    }
+
     fun setScreeningSpeakerEnabled(enabled: Boolean) {
         try {
             userService?.setScreeningSpeakerEnabled(enabled)

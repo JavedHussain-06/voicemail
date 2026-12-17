@@ -76,6 +76,7 @@ data class CallLogEntry(
 @Composable
 fun RecentsTab(
     onCallNumber: (String) -> Unit,
+    onOpenDetail: (String?, String) -> Unit = { _, number -> onCallNumber(number) },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -238,8 +239,8 @@ fun RecentsTab(
                 itemsIndexed(filteredList, key = { _, call -> call.id }) { index, call ->
                     IOSRecentsRow(
                         entry = call,
-                        onClick = { onCallNumber(call.number) },
-                        onInfoClick = { onCallNumber(call.number) }
+                        onClick = { placeOutgoingCall(context, call.number, null) },
+                        onInfoClick = { onOpenDetail(call.name, call.number) }
                     )
                     // Indented hairline separator like iOS
                     HorizontalDivider(
@@ -352,7 +353,7 @@ private fun IOSRecentsRow(
     }
 }
 
-private suspend fun fetchCallLogs(context: Context): List<CallLogEntry> = withContext(Dispatchers.IO) {
+internal suspend fun fetchCallLogs(context: Context): List<CallLogEntry> = withContext(Dispatchers.IO) {
     if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
         return@withContext emptyList()
     }
