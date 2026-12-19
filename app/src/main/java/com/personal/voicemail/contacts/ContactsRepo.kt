@@ -279,6 +279,16 @@ object ContactsRepo {
 
     // ---------------------------------------------------------------- detail
 
+    data class Person(val id: Long, val name: String)
+
+    /** The contact a number belongs to, or null if it is not saved. */
+    fun personByNumber(context: Context, number: String): Person? = runCatching {
+        val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+        context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup._ID, ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(1)?.takeIf { it.isNotBlank() }?.let { Person(c.getLong(0), it) } else null
+        }
+    }.getOrNull()
+
     fun findContactIdByNumber(context: Context, number: String): Long? = runCatching {
         val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
         context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup._ID), null, null, null)?.use { c ->

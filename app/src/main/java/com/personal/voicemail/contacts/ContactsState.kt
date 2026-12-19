@@ -65,13 +65,18 @@ object ContactsPrefs {
     fun defaultAccountKey(c: Context): String? = sp(c).getString("default_account", null)
     fun setDefaultAccountKey(c: Context, key: String?) { sp(c).edit().putString("default_account", key).apply() }
 
-    // Speed dial: key 2..9 -> number
+    // Speed dial: key 2..9 -> number, one key per person (see SpeedDialRules)
     fun speedDial(c: Context): Map<Int, String> {
-        val out = HashMap<Int, String>()
-        for (k in 2..9) sp(c).getString("speed_$k", null)?.let { out[k] = it }
-        return out
+        val stored = SpeedDialRules.KEYS.mapNotNull { k -> sp(c).getString("speed_$k", null)?.let { k to it } }.toMap()
+        val clean = SpeedDialRules.withoutRepeats(stored)
+        // Tidy up repeats left from before the one-key rule.
+        if (clean != stored) write(c, clean)
+        return clean
     }
-    fun setSpeedDial(c: Context, key: Int, number: String?) {
-        sp(c).edit().apply { if (number.isNullOrBlank()) remove("speed_$key") else putString("speed_$key", number) }.apply()
+    fun saveSpeedDial(c: Context, map: Map<Int, String>) { write(c, map); ContactsEvents.bump() }
+    private fun write(c: Context, map: Map<Int, String>) {
+        val edit = sp(c).edit()
+        SpeedDialRules.KEYS.forEach { k -> val number = map[k]; if (number.isNullOrBlank()) edit.remove("speed_$k") else edit.putString("speed_$k", number) }
+        edit.apply()
     }
 }

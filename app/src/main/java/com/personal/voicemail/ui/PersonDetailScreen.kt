@@ -1,5 +1,6 @@
 package com.personal.voicemail.ui
 
+import com.personal.voicemail.contacts.SpeedDialRules
 import androidx.compose.ui.unit.em
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -205,6 +206,7 @@ fun PersonDetailScreen(
     var groupPick by remember { mutableStateOf(false) }
     var movePick by remember { mutableStateOf<Boolean?>(null) } // true = move, false = copy
     var speedDialFor by remember { mutableStateOf<String?>(null) }
+    var speedNumberPick by remember { mutableStateOf(false) }
     var qr by remember { mutableStateOf<Bitmap?>(null) }
     var confirmUnlink by remember { mutableStateOf(false) }
     var rawNames by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
@@ -292,10 +294,17 @@ fun PersonDetailScreen(
         ContactsEvents.bump() // refreshes this page and the tags in Recents
     }
 
-    val speedDialMap = remember(refreshKey, speedDialFor) { ContactsPrefs.speedDial(context) }
-    val speedKey = d?.let { det ->
-        val mine = det.phones.map { it.value.filter(Char::isDigit).takeLast(10) }.toSet()
-        speedDialMap.entries.firstOrNull { it.value.filter(Char::isDigit).takeLast(10) in mine }?.key
+    val speedDialMap = remember(refreshKey, speedDialFor, version) { ContactsPrefs.speedDial(context) }
+    val myLines = d?.phones?.map { it.value }.orEmpty()
+    val speedKey = SpeedDialRules.keyOf(speedDialMap, myLines)
+    /** The row on the page: the number already on a key, else the only one, else ask which. */
+    fun openSpeedDial() {
+        val assigned = speedKey?.let { speedDialMap[it] }
+        when {
+            assigned != null -> speedDialFor = assigned
+            myLines.distinctBy { SpeedDialRules.line(it) }.size > 1 -> speedNumberPick = true
+            else -> speedDialFor = callNumber
+        }
     }
 
     Column(
@@ -418,7 +427,7 @@ fun PersonDetailScreen(
                                             if (d.phones.size > 1) add(SfItem("Set as Default", Sf.Check) {
                                                 scope.launch(Dispatchers.IO) { ContactsRepo.setDefaultData(context, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, p.value, d.id); withContext(Dispatchers.Main) { refreshKey++ } }
                                             })
-                                            add(SfItem("Assign Speed Dial", Sf.Speed) { speedDialFor = p.value })
+                                            add(SfItem(if (SpeedDialRules.keyOf(speedDialMap, listOf(p.value)) != null) "Change Speed Dial" else "Assign Speed Dial", Sf.Speed) { speedDialFor = p.value })
                                             add(SfItem(if (p.value in blocked) "Unblock Number" else "Block Number", Sf.Block, true) { toggleBlock(p.value) })
                                         }
                                     )
@@ -531,7 +540,7 @@ fun PersonDetailScreen(
                 RowDivider()
                 ToggleRow("Send to Voicemail", null, d.sendToVoicemail) { on -> setVoicemail(d, on) }
                 RowDivider()
-                NavRow("Speed Dial", trailing = if (speedKey != null) "Key $speedKey" else "None") { speedDialFor = callNumber }
+                NavRow("Speed Dial", trailing = if (speedKey != null) "Key $speedKey" else "None") { openSpeedDial() }
             }
         }
 
@@ -701,10 +710,13 @@ fun PersonDetailScreen(
     }
 
     speedDialFor?.let { num ->
-        val cur = remember { ContactsPrefs.speedDial(context) }
-        PickDialog("Assign speed dial", (2..9).toList(), label = {
-            Text("$it" + (cur[it]?.let { n -> "   (now: $n)" } ?: ""), color = Color.White)
-        }, onPick = { key -> ContactsPrefs.setSpeedDial(context, key, num); toast("Hold $key on the keypad to call"); speedDialFor = null }, onDismiss = { speedDialFor = null })
+        SpeedDialDialog(shownName ?: num, num, myLines) { speedDialFor = null }
+    }
+
+    if (speedNumberPick && d != null) {
+        PickDialog("Which number for speed dial?", d.phones.distinctBy { SpeedDialRules.line(it.value) }, label = {
+            Column { Text(it.value, color = Color.White, fontSize = 16.sp); Text(it.label.lowercase(), color = TextSecondary, fontSize = 12.sp) }
+        }, onPick = { speedNumberPick = false; speedDialFor = it.value }, onDismiss = { speedNumberPick = false })
     }
 
     if (confirmUnlink && d != null) {

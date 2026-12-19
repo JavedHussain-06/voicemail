@@ -1,5 +1,6 @@
 package com.personal.voicemail.ui
 
+import com.personal.voicemail.contacts.SpeedDialRules
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -98,6 +99,7 @@ private fun toast(c: Context, s: String) = Toast.makeText(c, s, Toast.LENGTH_SHO
 @Composable
 fun ContactPickerDialog(
     title: String, single: Boolean, filter: (ContactRow) -> Boolean = { true },
+    note: (ContactRow) -> String? = { null },
     onDismiss: () -> Unit, onPicked: (List<ContactRow>) -> Unit
 ) {
     val context = LocalContext.current
@@ -108,7 +110,8 @@ fun ContactPickerDialog(
     val shown = remember(rows, query) { rows.filter(filter).filter { matchesSearch(query, it.name, it.numbers.joinToString(" ")) } }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        containerColor = Color(0xFF2C2C2E), shape = RoundedCornerShape(16.dp),
+        title = { Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(Modifier.height(380.dp)) {
                 SearchField(query, { query = it }, "Search")
@@ -122,6 +125,7 @@ fun ContactPickerDialog(
                             Column(Modifier.weight(1f)) {
                                 Text(r.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (r.firstNumber.isNotEmpty()) Text(r.firstNumber, color = TextSecondary, fontSize = 12.sp)
+                                note(r)?.let { Text(it, color = AccentBlue, fontSize = 12.sp) }
                             }
                             if (!single) Box(Modifier.size(22.dp).clip(CircleShape).background(if (r.id in chosen) AccentBlue else Color(0xFF3A3A3C)), contentAlignment = Alignment.Center) {
                                 if (r.id in chosen) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
@@ -131,8 +135,8 @@ fun ContactPickerDialog(
                 }
             }
         },
-        confirmButton = { if (!single) TextButton(onClick = { onPicked(rows.filter { it.id in chosen }) }, enabled = chosen.isNotEmpty()) { Text("Add (${chosen.size})") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        confirmButton = { if (!single) TextButton(onClick = { onPicked(rows.filter { it.id in chosen }) }, enabled = chosen.isNotEmpty()) { Text("Add (${chosen.size})", color = if (chosen.isNotEmpty()) AccentBlue else TextSecondary) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = AccentBlue) } }
     )
 }
 
@@ -537,7 +541,7 @@ fun BlockedScreen(onBack: () -> Unit) {
             withContext(Dispatchers.Main) { numbers = out; error = err }
         }
     }
-    ContactsPage("Blocked numbers", onBack, actions = { BarIcon(Sf.Plus, "Block a number") { add = true } }) {
+    ContactsPage("Blocked numbers", onBack, backLabel = "Back", actions = { BarIcon(Sf.Plus, "Block a number") { add = true } }) {
         when {
             error != null -> EmptyState(error!!)
             numbers.isEmpty() -> EmptyState("No blocked numbers")
@@ -569,50 +573,78 @@ fun BlockedScreen(onBack: () -> Unit) {
 // Speed dial
 // =====================================================================================================
 
+/** Who is on a key: the contact's name, and the number too when the contact has several. */
+private data class KeyHolder(val name: String, val detail: String?, val numbers: List<String>)
+
 @Composable
 fun SpeedDialScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    var map by remember { mutableStateOf(ContactsPrefs.speedDial(context)) }
+    val version = ContactsEvents.version
+    var map by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var holders by remember { mutableStateOf<Map<Int, KeyHolder>>(emptyMap()) }
     var pickFor by remember { mutableStateOf<Int?>(null) }
+    var optionsFor by remember { mutableStateOf<Int?>(null) }
     var numberPick by remember { mutableStateOf<Pair<Int, ContactRow>?>(null) }
-    var names by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(map) {
-        names = withContext(Dispatchers.IO) {
-            map.values.associateWith { n ->
-                ContactsRepo.findContactIdByNumber(context, n)?.let { ContactsRepo.loadDetail(context, it)?.name } ?: n
+    LaunchedEffect(version) {
+        val loaded = withContext(Dispatchers.IO) {
+            var stored = ContactsPrefs.speedDial(context)
+            val people = stored.values.associateWith { ContactsRepo.personByNumber(context, it) }
+            // One person on two keys through two different numbers (from before the rule): keep the lowest.
+            val clean = SpeedDialRules.withoutRepeats(stored) { n -> people[n]?.id ?: SpeedDialRules.line(n) }
+            if (clean != stored) { ContactsPrefs.saveSpeedDial(context, clean); stored = clean }
+            stored to stored.mapValues { (_, n) ->
+                val person = people[n]
+                val numbers = person?.let { ContactsRepo.loadDetail(context, it.id)?.phones?.map { p -> p.value } }.orEmpty()
+                KeyHolder(person?.name ?: n, n.takeIf { numbers.distinctBy(SpeedDialRules::line).size > 1 }, numbers.ifEmpty { listOf(n) })
             }
         }
+        map = loaded.first
+        holders = loaded.second
     }
+
+    fun remove(key: Int) {
+        val holder = holders[key] ?: return
+        takeOffSpeedDial(context, holder.name, holder.numbers)
+    }
+
     ContactsPage("Speed dial", onBack) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
-            Text("Press and hold a number on the keypad to call its speed dial contact. 1 is reserved for voicemail.", color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+            Text("Press and hold a number on the keypad to call that person. 1 is reserved for voicemail.", color = TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
             Card {
-                (2..9).forEachIndexed { i, k ->
+                SpeedDialRules.KEYS.forEachIndexed { i, k ->
                     if (i > 0) RowDivider()
-                    val n = map[k]
-                    Row(Modifier.fillMaxWidth().clickable { pickFor = k }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF2C2C2E)), contentAlignment = Alignment.Center) { Text("$k", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
+                    val holder = holders[k]
+                    Row(Modifier.fillMaxWidth().clickable { if (map[k] == null) pickFor = k else optionsFor = k }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        KeyCircle(k)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(if (n == null) "Not set" else names[n] ?: n, color = if (n == null) TextSecondary else Color.White, fontSize = 16.sp)
-                            if (n != null) Text(n, color = TextSecondary, fontSize = 13.sp)
+                            Text(holder?.name ?: if (map[k] == null) "Empty" else "", color = if (map[k] == null) TextSecondary else Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            holder?.detail?.let { Text(it, color = TextSecondary, fontSize = 13.sp) }
                         }
-                        if (n != null) BarIcon(Icons.Default.Close, "Clear", TextSecondary) { ContactsPrefs.setSpeedDial(context, k, null); map = ContactsPrefs.speedDial(context) }
+                        if (holder != null) BarIcon(Icons.Default.Close, "Remove ${holder.name} from speed dial", TextSecondary) { remove(k) }
                     }
                 }
             }
         }
     }
+
+    optionsFor?.let { k ->
+        PickDialog("$k · ${holders[k]?.name.orEmpty()}", listOf("Change contact", "Remove from speed dial"),
+            label = { Text(it, color = if (it.startsWith("Remove")) DangerRed else Color.White, fontSize = 17.sp) },
+            onPick = { if (it.startsWith("Remove")) remove(k) else pickFor = k; optionsFor = null }, onDismiss = { optionsFor = null })
+    }
     pickFor?.let { k ->
-        ContactPickerDialog("Speed dial $k", single = true, filter = { it.numbers.isNotEmpty() }, onDismiss = { pickFor = null }) { picked ->
+        ContactPickerDialog("Speed dial $k", single = true, filter = { it.numbers.isNotEmpty() },
+            note = { r -> SpeedDialRules.keyOf(map, r.numbers)?.let { "On key $it" } }, onDismiss = { pickFor = null }) { picked ->
             val r = picked.first()
-            if (r.numbers.size == 1) { ContactsPrefs.setSpeedDial(context, k, r.numbers[0]); map = ContactsPrefs.speedDial(context); pickFor = null }
-            else { numberPick = k to r; pickFor = null }
+            pickFor = null
+            if (r.numbers.distinctBy(SpeedDialRules::line).size == 1) putOnSpeedDial(context, k, r.name, r.numbers[0], r.numbers)
+            else numberPick = k to r
         }
     }
     numberPick?.let { (k, r) ->
-        PickDialog("Which number for ${r.name}?", r.numbers, label = { Text(it, color = Color.White) },
-            onPick = { ContactsPrefs.setSpeedDial(context, k, it); map = ContactsPrefs.speedDial(context); numberPick = null }, onDismiss = { numberPick = null })
+        PickDialog("Which number for ${r.name}?", r.numbers.distinctBy(SpeedDialRules::line), label = { Text(it, color = Color.White, fontSize = 16.sp) },
+            onPick = { putOnSpeedDial(context, k, r.name, it, r.numbers); numberPick = null }, onDismiss = { numberPick = null })
     }
 }
 

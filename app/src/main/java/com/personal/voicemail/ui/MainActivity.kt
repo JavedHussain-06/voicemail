@@ -1,5 +1,6 @@
 package com.personal.voicemail.ui
 
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import com.personal.voicemail.BuildConfig
 import android.content.Intent
@@ -280,6 +281,21 @@ fun MainAppScreen(
                             onClick = {
                                 showOptionsMenu = false
                                 showAutoAnswerDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Blocked Numbers", color = TextPrimary, fontSize = 14.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Block,
+                                    contentDescription = null,
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                contactsStack.add(com.personal.voicemail.contacts.ContactsScreen.Blocked)
                             }
                         )
                         DropdownMenuItem(
