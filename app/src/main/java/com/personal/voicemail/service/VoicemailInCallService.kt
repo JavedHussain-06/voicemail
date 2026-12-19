@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import com.personal.voicemail.data.CallerInfo
+import com.personal.voicemail.util.CallSettings
 import com.personal.voicemail.data.CallerTag
 import com.personal.voicemail.data.SpamMarks
 import com.personal.voicemail.data.networkNames
@@ -67,7 +68,6 @@ class VoicemailInCallService : InCallService() {
     companion object {
         private const val TAG = "VoicemailInCallService"
         private const val INCOMING_NOTIFICATION_ID = 2001
-        const val AUTO_ANSWER_DELAY_MS = 22_000L // unanswered for this long, then Live Voicemail answers
 
         const val ACTION_TRIGGER_VOICEMAIL = "com.personal.voicemail.ACTION_TRIGGER_VOICEMAIL"
         const val ACTION_ANSWER_CALL = "com.personal.voicemail.ACTION_ANSWER_CALL"
@@ -495,15 +495,17 @@ class VoicemailInCallService : InCallService() {
 
     private fun startAutoAnswerTimer() {
         cancelAutoAnswerTimer()
+        if (!CallSettings.autoAnswer(this)) return
+        val seconds = CallSettings.delaySeconds(this)
         val runnable = Runnable {
             val call = activeCall
             if (call != null && call.state == Call.STATE_RINGING) {
-                Log.i(TAG, "Auto-answer ${AUTO_ANSWER_DELAY_MS / 1000}s timer fired. Initiating silent Live Voicemail.")
+                Log.i(TAG, "Auto-answer ${seconds}s timer fired. Initiating silent Live Voicemail.")
                 triggerLiveVoicemailScreening(call)
             }
         }
         autoAnswerRunnable = runnable
-        mainHandler.postDelayed(runnable, AUTO_ANSWER_DELAY_MS)
+        mainHandler.postDelayed(runnable, seconds * 1000L)
     }
 
     private fun cancelAutoAnswerTimer() {

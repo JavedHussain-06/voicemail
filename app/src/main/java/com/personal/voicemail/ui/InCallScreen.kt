@@ -65,7 +65,7 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import com.personal.voicemail.service.VoicemailInCallService
+import com.personal.voicemail.util.CallSettings
 import com.personal.voicemail.data.CallerTag
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -839,6 +839,7 @@ private fun ActiveCallWaveformCard(
 
 @Composable
 private fun IncomingCallRingingCard(rmsLevel: Float) {
+    val context = LocalContext.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -860,7 +861,7 @@ private fun IncomingCallRingingCard(rmsLevel: Float) {
         }
         Spacer(modifier = Modifier.height(20.dp))
         Text(
-            text = "Live Voicemail starts in ${VoicemailInCallService.AUTO_ANSWER_DELAY_MS / 1000}s…",
+            text = if (CallSettings.autoAnswer(context)) "Live Voicemail starts in ${CallSettings.delaySeconds(context)}s…" else "Auto-answer is off",
             fontSize = 14.sp,
             color = TextSecondary
         )

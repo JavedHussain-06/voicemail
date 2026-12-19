@@ -118,16 +118,6 @@
             </intent-filter>
         </service>
 
-        <!-- Diagnostic Self-Test Receiver -->
-        <receiver
-            android:name=".service.VoicemailSelfTestReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.personal.voicemail.ACTION_SELF_TEST" />
-                <action android:name="com.personal.voicemail.ACTION_IMPORT_GREETING" />
-            </intent-filter>
-        </receiver>
-
         <!-- Auto-Boot & Background Persistence Receiver -->
         <receiver
             android:name=".service.BootCompletedReceiver"

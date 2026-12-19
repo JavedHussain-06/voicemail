@@ -1,5 +1,7 @@
 package com.personal.voicemail.ui
 
+import androidx.compose.material.icons.filled.Call
+import com.personal.voicemail.BuildConfig
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -162,6 +164,7 @@ fun MainAppScreen(
     LaunchedEffect(dialRequest) { if (dialRequest > 0) contactsStack.clear() }
     var showSystemSetupDialog by remember { mutableStateOf(false) }
     var showCustomGreetingDialog by remember { mutableStateOf(false) }
+    var showAutoAnswerDialog by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -265,6 +268,21 @@ fun MainAppScreen(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("Auto-answer", color = TextPrimary, fontSize = 14.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Call,
+                                    contentDescription = null,
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                showAutoAnswerDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Vivo / OEM Power Settings", color = TextPrimary, fontSize = 14.sp) },
                             leadingIcon = {
                                 Icon(
@@ -279,7 +297,7 @@ fun MainAppScreen(
                                 SetupPreferences.openOemBackgroundSettings(context)
                             }
                         )
-                        DropdownMenuItem(
+                        if (BuildConfig.DEBUG) DropdownMenuItem(
                             text = { Text("Test Voicemail Pipeline", color = TextPrimary, fontSize = 14.sp) },
                             leadingIcon = {
                                 Icon(
@@ -363,6 +381,12 @@ fun MainAppScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // Shown only while Shizuku is unavailable
+            ShizukuWarning(
+                onOpenSetup = { showSystemSetupDialog = true },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+
             // Inline System Readiness Banner (Auto-hides completely if allReady == true)
             SystemReadinessBanner(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -391,7 +415,7 @@ fun MainAppScreen(
                         )
                     }
                     MainTab.DIALPAD.ordinal -> {
-                        DialpadTab(initialNumber = dialNumber)
+                        FitHeight(610.dp) { DialpadTab(initialNumber = dialNumber) }
                     }
                     MainTab.RECORDINGS.ordinal -> {
                         RecordingsTab()
@@ -416,6 +440,10 @@ fun MainAppScreen(
                 showCustomGreetingDialog = true
             }
         )
+    }
+
+    if (showAutoAnswerDialog) {
+        AutoAnswerDialog(onDismiss = { showAutoAnswerDialog = false })
     }
 
     // Modal dialog for Custom Voice Greeting
