@@ -1,5 +1,7 @@
 package com.personal.voicemail.contacts
 
+import com.personal.voicemail.data.crypto.FieldCipher
+import com.personal.voicemail.data.crypto.ContentKey
 import android.content.Context
 import android.util.Base64
 import org.json.JSONArray
@@ -22,15 +24,25 @@ data class TrashEntry(
 object ContactTrash {
     const val RETENTION_MS = 30L * 24 * 60 * 60 * 1000
     private const val FILE = "contact_trash.json"
+    private const val FIELD = "trash"
     private val lock = Any()
 
     private fun file(context: Context) = File(context.filesDir, FILE)
 
-    private fun readAll(context: Context): MutableList<TrashEntry> {
+    /** The stored list as text, decrypted; null if the file is there but cannot be read. */
+    private fun readText(context: Context): String? {
         val f = file(context)
-        if (!f.exists()) return ArrayList()
+        if (!f.exists()) return "[]"
         return runCatching {
-            val arr = JSONArray(f.readText())
+            val text = f.readText()
+            if (FieldCipher.isEncrypted(text)) FieldCipher.decrypt(ContentKey.get(context), text, FIELD) else text
+        }.getOrNull()
+    }
+
+    private fun readAll(context: Context): MutableList<TrashEntry> {
+        val text = readText(context) ?: return ArrayList()
+        return runCatching {
+            val arr = JSONArray(text)
             val out = ArrayList<TrashEntry>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
@@ -45,7 +57,16 @@ object ContactTrash {
         list.forEach {
             arr.put(JSONObject().put("key", it.key).put("name", it.name).put("at", it.deletedAt).put("acc", it.accountKey).put("data", it.json))
         }
-        runCatching { file(context).writeText(arr.toString()) }
+        val text = arr.toString()
+        // Deleted contacts hold names and numbers, so the list is encrypted like the messages.
+        val stored = runCatching { FieldCipher.encrypt(ContentKey.get(context), text, FIELD) }.getOrDefault(text)
+        runCatching { file(context).writeText(stored) }
+    }
+
+    /** Encrypts a list saved in plain text by an earlier version. */
+    fun protect(context: Context) = synchronized(lock) {
+        val f = file(context)
+        if (f.exists() && !FieldCipher.isEncrypted(f.readText())) writeAll(context, readAll(context))
     }
 
     /** Entries still inside the 30 days, newest first. Expired ones are dropped. */
@@ -58,6 +79,8 @@ object ContactTrash {
     }
 
     fun add(context: Context, entry: TrashEntry) = synchronized(lock) {
+        // Set an unreadable list aside instead of writing over it.
+        if (readText(context) == null) file(context).renameTo(File(context.filesDir, "$FILE.unreadable"))
         val all = readAll(context)
         all.add(entry)
         writeAll(context, all)

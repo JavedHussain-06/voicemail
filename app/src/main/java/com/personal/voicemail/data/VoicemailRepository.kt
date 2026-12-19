@@ -2,23 +2,27 @@ package com.personal.voicemail.data
 
 import android.content.Context
 import android.util.Log
+import com.personal.voicemail.data.crypto.ContentKey
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
+import javax.crypto.SecretKey
 
 /**
- * Single source of truth for voicemail storage, combining Room persistence
- * with file-system audio management, JSON export/import backup, and immediate StateFlow updates.
+ * Single source of truth for voicemail storage, combining Room persistence with audio file management and
+ * immediate StateFlow updates. Caller names, numbers and transcripts are encrypted before they reach the database;
+ * everything handed out by this class is already decrypted.
  */
 class VoicemailRepository(
     private val context: Context,
@@ -27,8 +31,8 @@ class VoicemailRepository(
 
     companion object {
         private const val TAG = "VoicemailRepository"
-        private const val JSON_FILE_NAME = "voicemails.json"
-        private const val JSON_BACKUP_NAME = "voicemail_backup.json"
+        private const val MIGRATION_ATTEMPTS = 3
+        private const val MIGRATION_RETRY_MS = 15_000L
 
         @Volatile
         private var INSTANCE: VoicemailRepository? = null
@@ -43,42 +47,52 @@ class VoicemailRepository(
     private val repositoryScope = CoroutineScope(ioDispatcher)
     private val database = VoicemailDatabase.getInstance(context)
     private val dao = database.voicemailDao()
+    private val writeLock = Mutex()
 
     private val _voicemails = MutableStateFlow<List<VoicemailEntity>>(emptyList())
     val voicemails: StateFlow<List<VoicemailEntity>> = _voicemails.asStateFlow()
 
-    val allVoicemails: Flow<List<VoicemailEntity>> = dao.getAllVoicemails()
+    val allVoicemails: Flow<List<VoicemailEntity>> = dao.getAllVoicemails().map(::reveal)
     val unreadCount: Flow<Int> = dao.getUnreadCount()
 
     init {
         // Collect Room Flow into _voicemails StateFlow
         repositoryScope.launch {
-            dao.getAllVoicemails().collect { list ->
+            allVoicemails.collect { list ->
                 _voicemails.value = list
             }
         }
+        repositoryScope.launch { encryptStored() }
+    }
+
+    /** The keystore can refuse for a moment, for instance just after an update, so this tries a few times. */
+    private suspend fun encryptStored() {
+        repeat(MIGRATION_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(MIGRATION_RETRY_MS)
+            val key = key() ?: return@repeat
+            val done = runCatching { StorageMigration(context, database, key, writeLock).run() }
+                .onFailure { Log.e(TAG, "Could not finish encrypting stored messages; it will be retried", it) }
+            if (done.isSuccess) return
+        }
+    }
+
+    /** Null if the key cannot be loaded just now; new messages are then kept plain and encrypted at a later start. */
+    private fun key(): SecretKey? = runCatching { ContentKey.get(context) }
+        .onFailure { Log.e(TAG, "Message key unavailable", it) }
+        .getOrNull()
+
+    private fun reveal(rows: List<VoicemailEntity>): List<VoicemailEntity> {
+        val key = key()
+        return rows.map { it.revealed(key) }
     }
 
     /**
-     * Reloads all voicemails from database and JSON storage into memory.
+     * Reloads all voicemails from the database into memory.
      */
     fun reloadFromDisk() {
         repositoryScope.launch {
             try {
-                val dbList = dao.getAllVoicemailsSync()
-                if (dbList.isNotEmpty()) {
-                    _voicemails.value = dbList
-                } else {
-                    // Check if JSON file exists
-                    val jsonFile = File(context.filesDir, JSON_FILE_NAME)
-                    if (jsonFile.exists() && jsonFile.length() > 2) {
-                        val parsed = parseVoicemailsFromJson(jsonFile)
-                        if (parsed.isNotEmpty()) {
-                            parsed.forEach { dao.insert(it) }
-                            _voicemails.value = parsed
-                        }
-                    }
-                }
+                _voicemails.value = reveal(dao.getAllVoicemailsSync())
                 Log.d(TAG, "reloadFromDisk completed. Total items: ${_voicemails.value.size}")
             } catch (t: Throwable) {
                 Log.e(TAG, "Error in reloadFromDisk", t)
@@ -87,45 +101,44 @@ class VoicemailRepository(
     }
 
     suspend fun getVoicemailById(id: Long): VoicemailEntity? = withContext(ioDispatcher) {
-        dao.getVoicemailById(id)
+        dao.getVoicemailById(id)?.revealed(key())
     }
 
     /**
-     * Persists a newly completed voicemail entity to Room, writes to voicemails.json,
-     * and immediately updates the StateFlow so the UI updates instantly.
+     * Persists a newly completed voicemail to Room and immediately updates the StateFlow so the UI updates
+     * instantly.
      */
     suspend fun addVoicemail(voicemail: VoicemailEntity): Long = withContext(ioDispatcher) {
-        val insertedId = dao.insert(voicemail)
+        val key = key()
+        val insertedId = writeLock.withLock { dao.insert(if (key != null) voicemail.sealed(key) else voicemail) }
         val entityWithId = voicemail.copy(id = insertedId)
         val currentList = _voicemails.value.toMutableList()
         currentList.removeAll { it.id == insertedId }
         currentList.add(0, entityWithId)
         _voicemails.value = currentList
 
-        Log.i(TAG, "Voicemail added with ID: $insertedId, caller: ${voicemail.phoneNumber}")
-        exportToJsonFiles()
+        Log.i(TAG, "Voicemail added with ID: $insertedId")
         insertedId
     }
 
     suspend fun saveVoicemail(voicemail: VoicemailEntity): Long = addVoicemail(voicemail)
 
     suspend fun deleteVoicemail(voicemail: VoicemailEntity) = withContext(ioDispatcher) {
-        if (voicemail.audioFilePath.isNotBlank()) {
-            val audioFile = File(voicemail.audioFilePath)
-            if (audioFile.exists()) {
-                val deleted = audioFile.delete()
-                Log.i(TAG, "Deleted associated audio file (${audioFile.name}): $deleted")
-            }
+        writeLock.withLock {
+            // The file may have been re-written (encrypted) since the caller read this message, so ask again.
+            val stored = dao.getVoicemailById(voicemail.id)?.audioFilePath
+            listOfNotNull(stored, voicemail.audioFilePath).distinct().filter { it.isNotBlank() }.map(::File)
+                .filter { it.exists() }
+                .forEach { Log.i(TAG, "Deleted associated audio file: ${it.delete()}") }
+            dao.delete(voicemail)
         }
-        dao.delete(voicemail)
         val currentList = _voicemails.value.toMutableList()
         currentList.removeAll { it.id == voicemail.id }
         _voicemails.value = currentList
-        exportToJsonFiles()
     }
 
     suspend fun deleteVoicemailById(id: Long) = withContext(ioDispatcher) {
-        val item = dao.getVoicemailById(id)
+        val item = getVoicemailById(id)
         if (item != null) {
             deleteVoicemail(item)
         } else {
@@ -133,7 +146,6 @@ class VoicemailRepository(
             val currentList = _voicemails.value.toMutableList()
             currentList.removeAll { it.id == id }
             _voicemails.value = currentList
-            exportToJsonFiles()
         }
     }
 
@@ -146,82 +158,11 @@ class VoicemailRepository(
     }
 
     suspend fun updateTranscript(id: Long, transcript: String) = withContext(ioDispatcher) {
-        dao.updateTranscript(id, transcript)
+        val key = key()
+        writeLock.withLock { dao.updateTranscript(id, if (key != null) sealedTranscript(key, transcript) else transcript) }
         val currentList = _voicemails.value.map {
             if (it.id == id) it.copy(transcript = transcript) else it
         }
         _voicemails.value = currentList
-        exportToJsonFiles()
-    }
-
-    /**
-     * Exports all voicemails and transcripts to files/voicemails.json and backup.
-     */
-    private suspend fun exportToJsonFiles() = withContext(ioDispatcher) {
-        try {
-            val jsonArray = JSONArray()
-            val list = dao.getAllVoicemailsSync()
-
-            for (c in list) {
-                val obj = JSONObject().apply {
-                    put("id", c.id)
-                    put("callerName", c.callerName ?: "")
-                    put("phoneNumber", c.phoneNumber)
-                    put("simSlotIndex", c.simSlotIndex)
-                    put("simDisplayName", c.simDisplayName)
-                    put("timestamp", c.timestamp)
-                    put("durationSeconds", c.durationSeconds)
-                    put("transcript", c.transcript)
-                    put("audioFilePath", c.audioFilePath)
-                    put("isRead", c.isRead)
-                    put("isPickedUp", c.isPickedUp)
-                }
-                jsonArray.put(obj)
-            }
-
-            val jsonContent = jsonArray.toString(2).toByteArray(Charsets.UTF_8)
-
-            // Write to files/voicemails.json
-            val mainFile = File(context.filesDir, JSON_FILE_NAME)
-            FileOutputStream(mainFile).use { fos ->
-                fos.write(jsonContent)
-                fos.flush()
-            }
-
-            // Write backup
-            val backupFile = File(context.filesDir, JSON_BACKUP_NAME)
-            FileOutputStream(backupFile).use { fos ->
-                fos.write(jsonContent)
-                fos.flush()
-            }
-
-            Log.d(TAG, "Exported ${list.size} voicemails to $JSON_FILE_NAME and $JSON_BACKUP_NAME")
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to export JSON backup: ${t.message}")
-        }
-    }
-
-    private fun parseVoicemailsFromJson(file: File): List<VoicemailEntity> {
-        val result = mutableListOf<VoicemailEntity>()
-        val text = file.readText(Charsets.UTF_8)
-        val array = JSONArray(text)
-        for (i in 0 until array.length()) {
-            val obj = array.getJSONObject(i)
-            val entity = VoicemailEntity(
-                id = obj.optLong("id", 0L),
-                callerName = obj.optString("callerName").takeIf { it.isNotBlank() },
-                phoneNumber = obj.optString("phoneNumber"),
-                simSlotIndex = obj.optInt("simSlotIndex", 0),
-                simDisplayName = obj.optString("simDisplayName", "SIM 1"),
-                timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                durationSeconds = obj.optInt("durationSeconds", 0),
-                transcript = obj.optString("transcript", ""),
-                audioFilePath = obj.optString("audioFilePath", ""),
-                isRead = obj.optBoolean("isRead", false),
-                isPickedUp = obj.optBoolean("isPickedUp", false)
-            )
-            result.add(entity)
-        }
-        return result
     }
 }

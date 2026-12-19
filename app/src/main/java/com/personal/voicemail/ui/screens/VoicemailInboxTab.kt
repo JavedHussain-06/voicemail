@@ -1,5 +1,7 @@
 package com.personal.voicemail.ui.screens
 
+import com.personal.voicemail.data.crypto.ContentKey
+import com.personal.voicemail.data.MessageFiles
 import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -345,7 +347,9 @@ private fun VoicemailAudioPlayerRow(
         if (isPlaying) {
             try {
                 val mp = MediaPlayer().apply {
-                    setDataSource(audioPath)
+                    // Encrypted messages are read through the player, never written out as a plain copy.
+                    if (MessageFiles.isEncrypted(audioPath)) setDataSource(MessageFiles.playbackSource(ContentKey.get(context), File(audioPath)))
+                    else setDataSource(audioPath)
                     setOnErrorListener { _, what, extra ->
                         Log.e("VoicemailPlayer", "MediaPlayer playback error: what=$what extra=$extra")
                         onPlayToggle()

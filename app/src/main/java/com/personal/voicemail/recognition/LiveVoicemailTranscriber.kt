@@ -1,5 +1,8 @@
 package com.personal.voicemail.recognition
 
+import java.io.ByteArrayOutputStream
+import com.personal.voicemail.data.crypto.ContentKey
+import com.personal.voicemail.data.MessageCapture
 import android.content.Context
 import android.util.Log
 import com.k2fsa.sherpa.onnx.EndpointConfig
@@ -22,7 +25,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -93,8 +95,7 @@ class LiveVoicemailTranscriber(
     private var pcmChannel: Channel<ShortArray>? = null
     private var consumerJob: Job? = null
 
-    private var tempPcmFile: File? = null
-    private var tempPcmOutputStream: FileOutputStream? = null
+    private var capture: MessageCapture? = null
 
     private var sessionStartTimeMs: Long = 0
     private var currentCallerName: String? = null
@@ -231,7 +232,7 @@ class LiveVoicemailTranscriber(
         // Never leave an earlier session's consumer, file or stream behind.
         pcmChannel?.close()
         consumerJob?.cancel()
-        runCatching { tempPcmOutputStream?.close() }
+        runCatching { capture?.close() }
         runCatching { activeStream?.release() }
         activeStream = null
 
@@ -250,12 +251,7 @@ class LiveVoicemailTranscriber(
         isStopping.set(false)
 
         val recordingsDir = File(context.filesDir, RECORDINGS_DIR).apply { mkdirs() }
-        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val cleanNumber = phoneNumber.replace(Regex("[^0-9+]"), "").ifEmpty { "unknown" }
-        val baseFileName = "voicemail_${cleanNumber}_$timeStamp"
-
-        tempPcmFile = File(recordingsDir, "$baseFileName.pcm")
-        tempPcmOutputStream = FileOutputStream(tempPcmFile!!)
+        capture = newCapture(recordingsDir, sessionStartTimeMs)
 
         val channel = Channel<ShortArray>(Channel.UNLIMITED)
         pcmChannel = channel
@@ -299,7 +295,7 @@ class LiveVoicemailTranscriber(
                 byteBuffer.putShort(sample)
             }
             try {
-                tempPcmOutputStream?.write(byteBuffer.array(), 0, byteBuffer.position())
+                capture?.write(byteBuffer.array(), byteBuffer.position())
             } catch (e: Exception) {
                 Log.e(TAG, "Error writing raw PCM chunk to disk", e)
             }
@@ -422,69 +418,30 @@ class LiveVoicemailTranscriber(
             activeStream = null
         }
 
-        try {
-            tempPcmOutputStream?.flush()
-            tempPcmOutputStream?.close()
-        } catch (ignored: Throwable) {
-        } finally {
-            tempPcmOutputStream = null
-        }
-
-        val pcm = tempPcmFile
-        tempPcmFile = null
+        val recordingsDir = File(context.filesDir, RECORDINGS_DIR).apply { mkdirs() }
+        val recorded = capture
+        capture = null
 
         if (!saveToRepository) {
-            pcm?.delete()
+            recorded?.discard()
             Log.i(TAG, "stopSession executed with saveToRepository=false (Self-Test mode). Temp files purged.")
             return@withContext null
         }
 
-        val recordingsDir = File(context.filesDir, RECORDINGS_DIR).apply { mkdirs() }
-        val cleanNumber = currentPhoneNumber.replace(Regex("[^0-9+]"), "").ifEmpty { "unknown" }
-        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(sessionStartTimeMs))
-        val finalWavFile = File(recordingsDir, "voicemail_${cleanNumber}_$timeStamp.wav")
-
-        val pcmLength = pcm?.length() ?: 0L
-        if (pcm != null && pcm.exists() && pcmLength > 0L) {
-            try {
-                FileOutputStream(finalWavFile).use { fos ->
-                    GreetingGenerator.writeWavHeader(
-                        out = fos,
-                        totalAudioLen = pcmLength,
-                        sampleRate = SAMPLE_RATE_HZ,
-                        channels = 1,
-                        bitsPerSample = 16
-                    )
-                    FileInputStream(pcm).use { fis ->
-                        fis.copyTo(fos)
-                    }
-                    fos.flush()
-                }
-                pcm.delete()
-                Log.i(TAG, "Produced final WAV: ${finalWavFile.absolutePath} (${finalWavFile.length()} bytes, peakAmp=$peakSessionAmplitude)")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed creating WAV container from raw PCM file", e)
+        // A message with nothing captured is saved as one second of silence.
+        val audio = recorded ?: newCapture(recordingsDir, sessionStartTimeMs)
+        val pcmLength = audio?.length ?: 0L
+        val messageFile = try {
+            audio?.save(SAMPLE_RATE_HZ * 2) { length ->
+                ByteArrayOutputStream().also {
+                    GreetingGenerator.writeWavHeader(it, length, sampleRate = SAMPLE_RATE_HZ, channels = 1, bitsPerSample = 16)
+                }.toByteArray()
             }
-        } else {
-            try {
-                val silenceBytes = ByteArray(SAMPLE_RATE_HZ * 2)
-                FileOutputStream(finalWavFile).use { fos ->
-                    GreetingGenerator.writeWavHeader(
-                        out = fos,
-                        totalAudioLen = silenceBytes.size.toLong(),
-                        sampleRate = SAMPLE_RATE_HZ,
-                        channels = 1,
-                        bitsPerSample = 16
-                    )
-                    fos.write(silenceBytes)
-                    fos.flush()
-                }
-                pcm?.delete()
-                Log.i(TAG, "Produced baseline silence WAV: ${finalWavFile.absolutePath}")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed creating fallback WAV container", e)
-            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed saving the captured audio", e)
+            null
         }
+        messageFile?.let { Log.i(TAG, "Saved message audio (${it.length()} bytes, peakAmp=$peakSessionAmplitude)") }
 
         val durationSec = kotlin.math.max(1, (pcmLength / (SAMPLE_RATE_HZ * 2L)).toInt())
         val finalTranscript = accumulatedSentences.toString().trim()
@@ -502,7 +459,7 @@ class LiveVoicemailTranscriber(
             timestamp = sessionStartTimeMs,
             durationSeconds = durationSec,
             transcript = finalTranscript,
-            audioFilePath = finalWavFile.absolutePath,
+            audioFilePath = messageFile?.absolutePath.orEmpty(),
             isRead = false,
             isPickedUp = isPickedUp
         )
@@ -516,6 +473,12 @@ class LiveVoicemailTranscriber(
         Log.i(TAG, "Voicemail recording saved successfully (ID: $id, Duration: ${durationSec}s, Caller: $currentPhoneNumber)")
         persisted
     }
+
+    /** The file name carries only the time: who called stays out of the file system. */
+    private fun newCapture(directory: File, startedAt: Long): MessageCapture? = runCatching {
+        val name = "voicemail_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(startedAt))
+        MessageCapture(directory, name, runCatching { ContentKey.get(context) }.getOrNull())
+    }.onFailure { Log.e(TAG, "Could not open a file for the captured audio", it) }.getOrNull()
 
     private fun calculateRms(samples: ShortArray): Float {
         if (samples.isEmpty()) return 0f
