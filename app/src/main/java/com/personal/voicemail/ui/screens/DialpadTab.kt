@@ -193,8 +193,8 @@ fun DialpadTab(
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 IOSKeypadButton(digit = "1", letters = "", onClick = { enteredNumber += "1" })
-                IOSKeypadButton(digit = "2", letters = "A B C", onClick = { enteredNumber += "2" })
-                IOSKeypadButton(digit = "3", letters = "D E F", onClick = { enteredNumber += "3" })
+                IOSKeypadButton(digit = "2", letters = "A B C", onClick = { enteredNumber += "2" }, onLongClick = { callSpeedDial(context, 2) })
+                IOSKeypadButton(digit = "3", letters = "D E F", onClick = { enteredNumber += "3" }, onLongClick = { callSpeedDial(context, 3) })
             }
 
             // Row 2: 4, 5, 6
@@ -202,9 +202,9 @@ fun DialpadTab(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                IOSKeypadButton(digit = "4", letters = "G H I", onClick = { enteredNumber += "4" })
-                IOSKeypadButton(digit = "5", letters = "J K L", onClick = { enteredNumber += "5" })
-                IOSKeypadButton(digit = "6", letters = "M N O", onClick = { enteredNumber += "6" })
+                IOSKeypadButton(digit = "4", letters = "G H I", onClick = { enteredNumber += "4" }, onLongClick = { callSpeedDial(context, 4) })
+                IOSKeypadButton(digit = "5", letters = "J K L", onClick = { enteredNumber += "5" }, onLongClick = { callSpeedDial(context, 5) })
+                IOSKeypadButton(digit = "6", letters = "M N O", onClick = { enteredNumber += "6" }, onLongClick = { callSpeedDial(context, 6) })
             }
 
             // Row 3: 7, 8, 9
@@ -212,9 +212,9 @@ fun DialpadTab(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                IOSKeypadButton(digit = "7", letters = "P Q R S", onClick = { enteredNumber += "7" })
-                IOSKeypadButton(digit = "8", letters = "T U V", onClick = { enteredNumber += "8" })
-                IOSKeypadButton(digit = "9", letters = "W X Y Z", onClick = { enteredNumber += "9" })
+                IOSKeypadButton(digit = "7", letters = "P Q R S", onClick = { enteredNumber += "7" }, onLongClick = { callSpeedDial(context, 7) })
+                IOSKeypadButton(digit = "8", letters = "T U V", onClick = { enteredNumber += "8" }, onLongClick = { callSpeedDial(context, 8) })
+                IOSKeypadButton(digit = "9", letters = "W X Y Z", onClick = { enteredNumber += "9" }, onLongClick = { callSpeedDial(context, 9) })
             }
 
             // Row 4: *, 0 (+), #
@@ -415,4 +415,12 @@ internal fun placeOutgoingCall(
     } catch (e: Exception) {
         android.util.Log.e("DialpadTab", "Failed to place call to $number", e)
     }
+}
+
+/** Press and hold 2-9 on the keypad to call the speed dial contact set in Contacts > Speed dial. */
+private fun callSpeedDial(context: android.content.Context, key: Int) {
+    val number = com.personal.voicemail.contacts.ContactsPrefs.speedDial(context)[key]
+    if (number == null) {
+        android.widget.Toast.makeText(context, "No speed dial for $key. Set it in Contacts > menu > Speed dial.", android.widget.Toast.LENGTH_SHORT).show()
+    } else placeOutgoingCall(context, number, null)
 }

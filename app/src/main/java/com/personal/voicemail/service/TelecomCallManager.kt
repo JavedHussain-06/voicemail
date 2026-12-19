@@ -1,5 +1,6 @@
 package com.personal.voicemail.service
 
+import com.personal.voicemail.data.CallerTag
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.DisconnectCause
@@ -33,7 +34,8 @@ data class WaitingCallInfo(
     val call: Call,
     val name: String?,
     val registeredName: String?,
-    val number: String
+    val number: String,
+    val tag: CallerTag? = null
 )
 
 object TelecomCallManager {
@@ -66,6 +68,9 @@ object TelecomCallManager {
 
     private val _registeredName = MutableStateFlow<String?>(null)
     val registeredName: StateFlow<String?> = _registeredName.asStateFlow()
+
+    private val _callerTag = MutableStateFlow<CallerTag?>(null)
+    val callerTag: StateFlow<CallerTag?> = _callerTag.asStateFlow()
 
     private val _phoneNumber = MutableStateFlow("")
     val phoneNumber: StateFlow<String> = _phoneNumber.asStateFlow()
@@ -254,6 +259,7 @@ object TelecomCallManager {
         call: Call?,
         name: String?,
         registeredName: String? = null,
+        tag: CallerTag? = null,
         number: String,
         simName: String,
         simSlot: Int,
@@ -268,6 +274,7 @@ object TelecomCallManager {
         currentCall = call
         _callerName.value = name
         _registeredName.value = registeredName
+        _callerTag.value = tag
         _phoneNumber.value = number
         _simDisplayName.value = simName
         _simSlotIndex.value = simSlot
@@ -454,6 +461,7 @@ object TelecomCallManager {
         _screeningState.value = CallScreeningState.IDLE
         _callerName.value = null
         _registeredName.value = null
+        _callerTag.value = null
         _participants.value = emptyList()
         _waiting.value = null
         _phoneNumber.value = ""

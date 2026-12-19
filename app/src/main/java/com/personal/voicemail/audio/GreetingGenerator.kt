@@ -52,6 +52,8 @@ object GreetingGenerator {
         GreetingVoice("roger", "Roger", "English - Male - Laid-back, casual, resonant", "voices/roger.wav"),
         GreetingVoice("jackjohn", "Jack John", "English - Male - Conversational and upbeat", "voices/jackjohn.wav"),
         GreetingVoice("adam", "Adam", "English - Male - Dark and tough", "voices/adam.wav"),
+        GreetingVoice("irina_hi_namaste", "Irina", "Hindi - Female - Energetic (Namaste)", "voices/irina_hi_namaste.wav"),
+        GreetingVoice("viraj_hi_namaste", "Viraj", "Hindi - Male - Rich and soft (Namaste)", "voices/viraj_hi_namaste.wav"),
         GreetingVoice("irina_hi", "Irina", "Hindi - Female - Energetic (Assalamu alaikum)", "voices/irina_hi.wav"),
         GreetingVoice("viraj_hi", "Viraj", "Hindi - Male - Rich and soft (Assalamu alaikum)", "voices/viraj_hi.wav")
     )

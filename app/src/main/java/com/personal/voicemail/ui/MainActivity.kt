@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -48,6 +49,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +74,7 @@ import com.personal.voicemail.ui.screens.CustomGreetingDialog
 import com.personal.voicemail.ui.screens.ContactsTab
 import com.personal.voicemail.ui.screens.DialpadTab
 import com.personal.voicemail.ui.screens.RecentsTab
+import com.personal.voicemail.ui.screens.RecordingsTab
 import com.personal.voicemail.ui.screens.SystemReadinessBanner
 import com.personal.voicemail.ui.screens.SystemReadinessDialog
 import com.personal.voicemail.ui.screens.VoicemailInboxTab
@@ -86,13 +89,16 @@ enum class MainTab(val title: String, val icon: ImageVector) {
     RECENTS("Recents", Icons.Default.AccessTime),
     DIALPAD("Keypad", Icons.Default.Dialpad),
     CONTACTS("Contacts", Icons.Default.AccountCircle),
-    VOICEMAIL("Voicemail", Icons.Default.Voicemail)
+    VOICEMAIL("Voicemail", Icons.Default.Voicemail),
+    RECORDINGS("Recordings", Icons.Default.Mic)
 }
 
 class MainActivity : ComponentActivity() {
 
     private var dialNumberState = mutableStateOf("")
     private var selectedTabState = mutableIntStateOf(0)
+    // Counts incoming dial requests, so open contact pages get out of the keypad's way.
+    private var dialRequestState = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,7 +114,8 @@ class MainActivity : ComponentActivity() {
                     onCallFromRecents = { number ->
                         dialNumberState.value = number
                         selectedTabState.intValue = MainTab.DIALPAD.ordinal
-                    }
+                    },
+                    dialRequest = dialRequestState.intValue
                 )
             }
         }
@@ -132,6 +139,7 @@ class MainActivity : ComponentActivity() {
             if (number.isNotBlank()) {
                 dialNumberState.value = number
                 selectedTabState.intValue = MainTab.DIALPAD.ordinal
+                dialRequestState.intValue++
             }
         }
     }
@@ -142,14 +150,16 @@ fun MainAppScreen(
     selectedTabIndex: Int,
     dialNumber: String,
     onTabSelected: (Int) -> Unit,
-    onCallFromRecents: (String) -> Unit
+    onCallFromRecents: (String) -> Unit,
+    dialRequest: Int = 0
 ) {
     val context = LocalContext.current
     val tabs = MainTab.values()
 
     var isAllSystemReady by remember { mutableStateOf(checkAllSystemReadiness(context)) }
     var showOptionsMenu by remember { mutableStateOf(false) }
-    var detail by remember { mutableStateOf<Pair<String?, String>?>(null) }
+    val contactsStack = remember { androidx.compose.runtime.mutableStateListOf<com.personal.voicemail.contacts.ContactsScreen>() }
+    LaunchedEffect(dialRequest) { if (dialRequest > 0) contactsStack.clear() }
     var showSystemSetupDialog by remember { mutableStateOf(false) }
     var showCustomGreetingDialog by remember { mutableStateOf(false) }
 
@@ -371,17 +381,20 @@ fun MainAppScreen(
                     MainTab.RECENTS.ordinal -> {
                         RecentsTab(
                             onCallNumber = onCallFromRecents,
-                            onOpenDetail = { name, number -> detail = name to number }
+                            onOpenDetail = { name, number -> contactsStack.add(com.personal.voicemail.contacts.ContactsScreen.Detail(name, number)) }
                         )
                     }
                     MainTab.CONTACTS.ordinal -> {
                         ContactsTab(
                             onCallNumber = onCallFromRecents,
-                            onOpenDetail = { name, number -> detail = name to number }
+                            onNavigate = { contactsStack.add(it) }
                         )
                     }
                     MainTab.DIALPAD.ordinal -> {
                         DialpadTab(initialNumber = dialNumber)
+                    }
+                    MainTab.RECORDINGS.ordinal -> {
+                        RecordingsTab()
                     }
                 }
             }
@@ -389,9 +402,7 @@ fun MainAppScreen(
     }
 
     // Contact / number detail page (opened from Recents and Contacts)
-    detail?.let { d ->
-        PersonDetailScreen(name = d.first, number = d.second, onClose = { detail = null })
-    }
+    ContactsHost(contactsStack)
 
     // Modal dialog for Permissions & System Setup
     if (showSystemSetupDialog) {

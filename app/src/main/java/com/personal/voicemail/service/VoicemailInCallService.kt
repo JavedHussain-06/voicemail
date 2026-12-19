@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
+import com.personal.voicemail.data.CallerInfo
+import com.personal.voicemail.data.CallerTag
+import com.personal.voicemail.data.SpamMarks
+import com.personal.voicemail.data.networkNames
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -29,6 +33,7 @@ import com.personal.voicemail.audio.StandaloneTelephonyAudioEngine
 import com.personal.voicemail.ipc.IAudioChunkCallback
 import com.personal.voicemail.recognition.LiveVoicemailTranscriber
 import com.personal.voicemail.ui.InCallActivity
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +67,7 @@ class VoicemailInCallService : InCallService() {
     companion object {
         private const val TAG = "VoicemailInCallService"
         private const val INCOMING_NOTIFICATION_ID = 2001
-        private const val AUTO_ANSWER_DELAY_MS = 8000L // 8-second unanswered countdown
+        const val AUTO_ANSWER_DELAY_MS = 22_000L // unanswered for this long, then Live Voicemail answers
 
         const val ACTION_TRIGGER_VOICEMAIL = "com.personal.voicemail.ACTION_TRIGGER_VOICEMAIL"
         const val ACTION_ANSWER_CALL = "com.personal.voicemail.ACTION_ANSWER_CALL"
@@ -110,6 +115,9 @@ class VoicemailInCallService : InCallService() {
     @Volatile
     private var isVoicemailScreeningActive = false
     private var greetingTimeoutJob: Job? = null
+    /** The coroutine that answers and sets up screening. It must die with the call, or it carries on without one. */
+    private var screeningJob: Job? = null
+    private var screenedCall: Call? = null
     private val isGreetingFinished = AtomicBoolean(false)
 
     private val isUsingPrivilegedShizuku: Boolean
@@ -185,6 +193,7 @@ class VoicemailInCallService : InCallService() {
                         if (TelecomCallManager.waiting.value?.call === call) TelecomCallManager.setWaiting(null)
                         updateParticipants()
                     }
+                    if (allCalls.isNotEmpty() && call != null && call === screenedCall) stopAndSaveVoicemailSession()
                     if (allCalls.isEmpty()) {
                         handleCallDisconnected()
                     } else if (activeCall == call) {
@@ -244,11 +253,7 @@ class VoicemailInCallService : InCallService() {
             Log.e(TAG, "Privileged audio error: $message. Seamlessly failing over to StandaloneTelephonyAudioEngine.")
             mainHandler.post {
                 onGreetingPlaybackFinished()
-                standaloneEngine.startCapture(this@VoicemailInCallService) { chunk ->
-                    if (isVoicemailScreeningActive && isGreetingFinished.get()) {
-                        transcriber.submitPcmChunk(chunk)
-                    }
-                }
+                startDownlinkCapture()
             }
         }
     }
@@ -279,6 +284,8 @@ class VoicemailInCallService : InCallService() {
         }
         TelecomCallManager.currentInCallService = null
         allCalls.clear()
+        cancelScreeningWork()
+        serviceScope.cancel()
         super.onDestroy()
     }
 
@@ -306,9 +313,9 @@ class VoicemailInCallService : InCallService() {
         if (call.state == Call.STATE_RINGING && busyWithAnother) {
             val raw = call.details?.handle?.schemeSpecificPart?.let { Uri.decode(it) }.orEmpty()
             val num = if (raw.isNotBlank()) raw else "Unknown Number"
-            val (n, reg) = resolveNames(call, num)
+            val (n, reg, tag) = resolveNames(call, num)
             Log.i(TAG, "Call waiting: $num ($n)")
-            TelecomCallManager.setWaiting(WaitingCallInfo(call, n, reg, num))
+            TelecomCallManager.setWaiting(WaitingCallInfo(call, n, reg, num, tag))
             return
         }
 
@@ -327,7 +334,7 @@ class VoicemailInCallService : InCallService() {
 
         val rawNumber = call.details?.handle?.schemeSpecificPart?.let { Uri.decode(it) }.orEmpty()
         val displayNumber = if (rawNumber.isNotBlank()) rawNumber else "Unknown Number"
-        val (callerName, registeredName) = resolveNames(call, displayNumber)
+        val (callerName, registeredName, callerTag) = resolveNames(call, displayNumber)
 
         updateCallProperties(call)
         val (simLabel, simSlot) = resolveSimDetails(call.details?.accountHandle)
@@ -347,6 +354,7 @@ class VoicemailInCallService : InCallService() {
             call = call,
             name = callerName,
             registeredName = registeredName,
+            tag = callerTag,
             number = displayNumber,
             simName = simLabel,
             simSlot = simSlot,
@@ -376,6 +384,7 @@ class VoicemailInCallService : InCallService() {
         TelecomCallManager.updateCallsList(allCalls)
         if (TelecomCallManager.waiting.value?.call === call) TelecomCallManager.setWaiting(null)
         updateParticipants()
+        if (allCalls.isNotEmpty() && call === screenedCall) stopAndSaveVoicemailSession()
         if (allCalls.isEmpty()) {
             handleCallDisconnected()
         } else if (activeCall == call) {
@@ -390,7 +399,7 @@ class VoicemailInCallService : InCallService() {
         TelecomCallManager.setParticipants(
             kids.map { c ->
                 val num = c.details?.handle?.schemeSpecificPart?.let { Uri.decode(it) }.orEmpty()
-                val (n, _) = resolveNames(c, num)
+                val n = resolveNames(c, num).name
                 Participant(
                     call = c,
                     name = n ?: num.ifBlank { "Unknown" },
@@ -409,7 +418,7 @@ class VoicemailInCallService : InCallService() {
         val current = activeCall ?: return
         val rawNumber = current.details?.handle?.schemeSpecificPart?.let { Uri.decode(it) }.orEmpty()
         val displayNumber = if (rawNumber.isNotBlank()) rawNumber else "Unknown Number"
-        val (callerName, registeredName) = resolveNames(current, displayNumber)
+        val (callerName, registeredName, callerTag) = resolveNames(current, displayNumber)
         val (simLabel, simSlot) = resolveSimDetails(current.details?.accountHandle)
         val isOnHold = current.state == Call.STATE_HOLDING
         TelecomCallManager.setIsOnHold(isOnHold)
@@ -417,6 +426,7 @@ class VoicemailInCallService : InCallService() {
             call = current,
             name = callerName,
             registeredName = registeredName,
+            tag = callerTag,
             number = displayNumber,
             simName = simLabel,
             simSlot = simSlot,
@@ -488,7 +498,7 @@ class VoicemailInCallService : InCallService() {
         val runnable = Runnable {
             val call = activeCall
             if (call != null && call.state == Call.STATE_RINGING) {
-                Log.i(TAG, "Auto-answer 8s timer fired. Initiating silent Live Voicemail.")
+                Log.i(TAG, "Auto-answer ${AUTO_ANSWER_DELAY_MS / 1000}s timer fired. Initiating silent Live Voicemail.")
                 triggerLiveVoicemailScreening(call)
             }
         }
@@ -513,7 +523,8 @@ class VoicemailInCallService : InCallService() {
             return
         }
 
-        serviceScope.launch(Dispatchers.Main) {
+        screenedCall = targetCall
+        screeningJob = serviceScope.launch(Dispatchers.Main) {
             Log.i(TAG, "Triggering Live Voicemail. hasDigitalPrivilege=$hasDigitalCapturePrivilege")
             isVoicemailScreeningActive = true
             TelecomCallManager.setScreeningState(TelecomCallManager.CallScreeningState.SCREENING_ANSWERING)
@@ -646,24 +657,36 @@ class VoicemailInCallService : InCallService() {
             if (!isGreetingFinished.get() && isVoicemailScreeningActive) {
                 Log.w(TAG, "Standalone greeting safety timeout (6.5s) reached; transitioning to SCREENING_LIVE_VOICEMAIL.")
                 onGreetingPlaybackFinished()
-                standaloneEngine.startCapture(this@VoicemailInCallService) { chunk ->
-                    if (isVoicemailScreeningActive && isGreetingFinished.get()) {
-                        transcriber.submitPcmChunk(chunk)
-                    }
-                }
+                startDownlinkCapture()
             }
         }
 
         standaloneEngine.playGreeting(this@VoicemailInCallService) {
             mainHandler.post {
                 onGreetingPlaybackFinished()
-                standaloneEngine.startCapture(this@VoicemailInCallService) { chunk ->
-                    if (isVoicemailScreeningActive && isGreetingFinished.get()) {
-                        transcriber.submitPcmChunk(chunk)
-                    }
-                }
+                startDownlinkCapture()
             }
         }
+    }
+
+    /** Records the caller. Never opens the microphone for a session that has already ended. */
+    private fun startDownlinkCapture() {
+        if (!isVoicemailScreeningActive) return
+        standaloneEngine.startCapture(this) { chunk ->
+            when {
+                !isVoicemailScreeningActive -> standaloneEngine.stopSession() // last line of defence: close the mic
+                isGreetingFinished.get() -> transcriber.submitPcmChunk(chunk)
+            }
+        }
+    }
+
+    /** Stops the setup coroutine and its timers, so nothing restarts a session that is over. */
+    private fun cancelScreeningWork() {
+        screeningJob?.cancel()
+        screeningJob = null
+        greetingTimeoutJob?.cancel()
+        greetingTimeoutJob = null
+        screenedCall = null
     }
 
     private fun onGreetingPlaybackFinished() {
@@ -817,6 +840,7 @@ class VoicemailInCallService : InCallService() {
     }
 
     fun stopAndSaveVoicemailSession(isPickedUp: Boolean = false, onComplete: (() -> Unit)? = null) {
+        cancelScreeningWork()
         if (hasSavedCurrentSession.getAndSet(true)) {
             onComplete?.invoke()
             return
@@ -906,7 +930,7 @@ class VoicemailInCallService : InCallService() {
             TelecomCallManager.CallScreeningState.IDLE ->
                 "Live Voicemail" to "Ready"
             TelecomCallManager.CallScreeningState.INCOMING_RINGING ->
-                "Incoming Call • $simLabel" to "Ringing from $name"
+                (TelecomCallManager.callerTag.value?.let { "${it.label} call • $simLabel" } ?: "Incoming Call • $simLabel") to "Ringing from $name"
             TelecomCallManager.CallScreeningState.SCREENING_ANSWERING ->
                 "Answering Silently..." to "Connecting Live Voicemail..."
             TelecomCallManager.CallScreeningState.SCREENING_GREETING ->
@@ -1079,23 +1103,28 @@ class VoicemailInCallService : InCallService() {
         proximityWakeLock = null
     }
 
+    private data class CallerNames(val name: String?, val registered: String?, val tag: CallerTag?)
+
     /**
-     * Returns (main name, registered name to show in brackets).
+     * Returns the main name, the registered name to show in brackets, and a spam / promotion tag.
      * The saved contact name wins; the carrier-registered name (caller ID) is shown beside it when it differs.
      * With no saved contact, the registered name is the main name and nothing is shown in brackets.
      */
-    private fun resolveNames(call: Call, number: String): Pair<String?, String?> {
-        if (call.details?.hasProperty(Call.Details.PROPERTY_CONFERENCE) == true) return "Conference call" to null
+    private fun resolveNames(call: Call, number: String): CallerNames {
+        if (call.details?.hasProperty(Call.Details.PROPERTY_CONFERENCE) == true) return CallerNames("Conference call", null, null)
         val contact = resolveContactName(number)?.takeIf { it.isNotBlank() }
-        val numberDigits = number.filter { it.isDigit() }
-        val registered = call.details?.callerDisplayName?.trim()?.takeIf {
-            it.isNotBlank() && it.filter { c -> c.isDigit() } != numberDigits
+        val live = call.details?.callerDisplayName?.trim()?.takeIf { it.isNotBlank() }
+        if (contact != null) {
+            // Saved contacts are trusted: show the registered name beside theirs, never a tag.
+            val registered = CallerInfo.cleanName(live, number)
+            return CallerNames(contact, registered?.takeUnless { it.equals(contact, ignoreCase = true) }, null)
         }
-        return if (contact != null) {
-            contact to registered?.takeUnless { it.equals(contact, ignoreCase = true) }
-        } else {
-            registered to null
-        }
+        val earlier = networkNames(this, listOf(number))[number]
+        val failed = call.details?.callerNumberVerificationStatus == android.telecom.Connection.VERIFICATION_STATUS_FAILED
+        val reported = SpamMarks.get(this, number)
+        // Judge both the name on this call and earlier ones; the strongest verdict (spam first) wins.
+        val tag = listOfNotNull(CallerInfo.tag(number, live, failed, reported), CallerInfo.tag(number, earlier, reported = reported)).minOrNull()
+        return CallerNames(CallerInfo.cleanName(live, number) ?: CallerInfo.cleanName(earlier, number), null, tag)
     }
 
     /** HD voice (VoLTE/VoNR) and Wi-Fi calling badges. Also logs what the phone reports, for debugging call states. */

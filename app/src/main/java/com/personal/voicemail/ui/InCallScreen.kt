@@ -1,5 +1,7 @@
 package com.personal.voicemail.ui
 
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.em
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,6 +65,8 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.personal.voicemail.service.VoicemailInCallService
+import com.personal.voicemail.data.CallerTag
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -108,6 +112,7 @@ fun InCallScreen(
     val screeningState by TelecomCallManager.screeningState.collectAsState()
     val callerName by TelecomCallManager.callerName.collectAsState()
     val registeredName by TelecomCallManager.registeredName.collectAsState()
+    val callerTag by TelecomCallManager.callerTag.collectAsState()
     val phoneNumber by TelecomCallManager.phoneNumber.collectAsState()
     val simDisplayName by TelecomCallManager.simDisplayName.collectAsState()
     val simSlotIndex by TelecomCallManager.simSlotIndex.collectAsState()
@@ -186,6 +191,7 @@ fun InCallScreen(
             StockCallLayout(
                 name = callerName ?: phoneNumber.ifEmpty { "Phone Call" },
                 registeredName = registeredName,
+                tag = callerTag,
                 number = phoneNumber,
                 showNumber = !callerName.isNullOrBlank() && callerName != "Conference call",
                 participantCount = participants.size,
@@ -237,10 +243,19 @@ fun InCallScreen(
                 Text(
                     text = callerName ?: phoneNumber.ifEmpty { "Phone Call" },
                     fontSize = 32.sp,
+                    lineHeight = 1.2.em,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 24.dp)
                 )
+
+                callerTag?.let {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    CallerTagChip(it, fontSize = 14.sp)
+                }
 
                 if (!registeredName.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
@@ -845,7 +860,7 @@ private fun IncomingCallRingingCard(rmsLevel: Float) {
         }
         Spacer(modifier = Modifier.height(20.dp))
         Text(
-            text = "Live Voicemail starts in 8s…",
+            text = "Live Voicemail starts in ${VoicemailInCallService.AUTO_ANSWER_DELAY_MS / 1000}s…",
             fontSize = 14.sp,
             color = TextSecondary
         )
@@ -1393,6 +1408,7 @@ private fun GlassmorphicCircleButton(
 private fun StockCallLayout(
     name: String,
     registeredName: String?,
+    tag: CallerTag?,
     number: String,
     showNumber: Boolean,
     simName: String,
@@ -1443,14 +1459,20 @@ private fun StockCallLayout(
 
         Text(
             text = name,
-            fontSize = 46.sp,
+            fontSize = if (name.length > 20) 36.sp else 46.sp,
+            lineHeight = 1.15.em, // the theme's body line height is far too small here and made two lines overlap
             fontWeight = FontWeight.Normal,
             color = Color.White,
             textAlign = TextAlign.Center,
-            maxLines = 2
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.height(8.dp))
 
+        tag?.let {
+            CallerTagChip(it, fontSize = 15.sp)
+            Spacer(modifier = Modifier.height(6.dp))
+        }
         if (!registeredName.isNullOrBlank()) {
             Text(text = "($registeredName)", fontSize = 20.sp, color = Color(0xFFD1D1D6), textAlign = TextAlign.Center)
         }
@@ -1696,7 +1718,10 @@ private fun WaitingCallBanner(
             .background(Color(0xFF1C1C1E))
             .padding(16.dp)
     ) {
-        Text("Incoming call", fontSize = 13.sp, color = Color(0xFF8E8E93))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Incoming call", fontSize = 13.sp, color = Color(0xFF8E8E93))
+            info.tag?.let { CallerTagChip(it, Modifier.padding(start = 8.dp)) }
+        }
         Text(info.name ?: info.number, fontSize = 22.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
         if (!info.registeredName.isNullOrBlank()) Text("(" + info.registeredName + ")", fontSize = 15.sp, color = Color(0xFFD1D1D6))
         if (info.name != null) Text(info.number, fontSize = 14.sp, color = Color(0xFF8E8E93))

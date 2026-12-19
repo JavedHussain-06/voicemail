@@ -2,6 +2,14 @@ package com.personal.voicemail.ui.screens
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.ContactsContract
+import com.personal.voicemail.data.CallerInfo
+import com.personal.voicemail.contacts.ContactsEvents
+import com.personal.voicemail.data.CallerTag
+import com.personal.voicemail.data.SpamMarks
+import com.personal.voicemail.data.networkNames
+import com.personal.voicemail.ui.CallerTagChip
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
@@ -70,7 +78,10 @@ data class CallLogEntry(
     val date: Long,
     val durationSec: Long,
     val type: Int,
-    val simAccountId: String?
+    val simAccountId: String?,
+    /** The name the mobile network has for an unsaved number. */
+    val networkName: String? = null,
+    val tag: CallerTag? = null
 )
 
 @Composable
@@ -93,7 +104,8 @@ fun RecentsTab(
         }
     }
 
-    LaunchedEffect(Unit) {
+    // Also reloads when a contact is saved or a number is reported as spam from the detail page.
+    LaunchedEffect(ContactsEvents.version) {
         refreshLogs()
     }
 
@@ -129,7 +141,7 @@ fun RecentsTab(
         callLogs.filter { it.type == CallLog.Calls.MISSED_TYPE || it.type == CallLog.Calls.REJECTED_TYPE }
     } else {
         callLogs
-    }).filter { matchesSearch(searchQuery, it.name, it.number) }
+    }).filter { matchesSearch(searchQuery, it.name ?: it.networkName, it.number) }
 
     Column(
         modifier = modifier
@@ -240,7 +252,7 @@ fun RecentsTab(
                     IOSRecentsRow(
                         entry = call,
                         onClick = { placeOutgoingCall(context, call.number, null) },
-                        onInfoClick = { onOpenDetail(call.name, call.number) }
+                        onInfoClick = { onOpenDetail(call.name?.takeIf { it.isNotBlank() }, call.number) }
                     )
                     // Indented hairline separator like iOS
                     HorizontalDivider(
@@ -280,15 +292,19 @@ private fun IOSRecentsRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.Center
         ) {
-            val titleText = entry.name ?: entry.number
-            Text(
-                text = titleText,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isMissed) Color(0xFFFF453A) else Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            val knownName = entry.name?.takeIf { it.isNotBlank() } ?: entry.networkName
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = knownName ?: entry.number,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isMissed || entry.tag == CallerTag.SPAM) Color(0xFFFF453A) else Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                entry.tag?.let { CallerTagChip(it, Modifier.padding(start = 8.dp, end = 8.dp)) }
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -305,7 +321,7 @@ private fun IOSRecentsRow(
                     )
                 }
 
-                val subtext = if (!entry.name.isNullOrBlank()) {
+                val subtext = if (knownName != null) {
                     if (isMissed) "${entry.number} • Missed Call" else entry.number
                 } else {
                     when (entry.type) {
@@ -411,8 +427,30 @@ internal suspend fun fetchCallLogs(context: Context): List<CallLogEntry> = withC
         android.util.Log.e("RecentsTab", "Error reading call logs", e)
     }
 
-    result
+    addCallerDetails(context, result)
 }
+
+/** For numbers that are not saved, adds the network's registered name and a spam / promotion tag. */
+private fun addCallerDetails(context: Context, calls: List<CallLogEntry>): List<CallLogEntry> {
+    val unsaved = calls.filter { it.name.isNullOrBlank() }.map { it.number }.distinct()
+    // The log can be older than the contact, so ask the contacts list again before calling a number unsaved.
+    val savedNow = unsaved.mapNotNull { n -> contactNameFor(context, n)?.let { n to it } }.toMap()
+    val networkNames = networkNames(context, unsaved.filter { it !in savedNow })
+    return calls.map { c ->
+        if (!c.name.isNullOrBlank()) return@map c
+        savedNow[c.number]?.let { return@map c.copy(name = it) }
+        val raw = networkNames[c.number]
+        c.copy(networkName = CallerInfo.cleanName(raw, c.number), tag = CallerInfo.tag(c.number, raw, reported = SpamMarks.get(context, c.number)))
+    }
+}
+
+private fun contactNameFor(context: Context, number: String): String? = runCatching {
+    if (number.none { it.isDigit() }) return null
+    val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+    context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+}.getOrNull()
 
 private fun formatLogDate(dateMs: Long): String {
     val date = Date(dateMs)

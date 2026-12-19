@@ -104,6 +104,9 @@ dependencies {
         exclude(group = "com.github.k2-fsa.sherpa-onnx", module = "sherpa-onnx-jvm")
     }
 
+    // QR code business card for contacts
+    implementation("com.google.zxing:core:3.5.3")
+
     // Room Database for Voicemail Persistence
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
